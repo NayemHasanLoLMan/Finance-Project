@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from engine.config import BANK_DISPLAY_NAMES, OUTPUT_JSON, REGISTRY_PATH, log
+from engine.db import sync_to_db
 from engine.dedup import (
     compute_file_hash,
     get_transaction_fingerprint,
@@ -112,6 +113,7 @@ def process_advice_files(paths: List[Tuple[Path, str]]) -> List[Dict[str, Any]]:
     if new_records:
         save_records(existing_records, OUTPUT_JSON)
     save_registry(registry, REGISTRY_PATH)
+    sync_to_db(existing_records, registry)
 
     return new_records
 

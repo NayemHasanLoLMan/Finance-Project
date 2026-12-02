@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import openpyxl
 from openpyxl.cell.cell import Cell
+from openpyxl.comments import Comment
+from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from engine.config import (
@@ -30,7 +32,82 @@ from engine.config import (
     log,
 )
 from engine.utils import parse_date
+from engine.validation import analyze_city_record
 from parsers.city import classify_city_advice
+
+FILL_REVIEW_ROW_YELLOW = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
+FILL_REVIEW_CELL_RED = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+FONT_REVIEW_CELL_RED = Font(name="Arial", size=11, bold=True, color="9C0006")
+
+
+def _apply_review_highlights(
+    ws: openpyxl.worksheet.worksheet.Worksheet,
+    row_index: int,
+    columns: Dict[str, int],
+    record: Dict[str, Any],
+) -> bool:
+    """Highlight the entire flagged row yellow and targeted issue cells red with comments."""
+    analysis = analyze_city_record(record)
+    needs_review = analysis["status"] == "needs_review" and bool(analysis["issue_details"])
+
+    changed = False
+    field_messages: Dict[str, List[str]] = {}
+    if needs_review:
+        for detail in analysis["issue_details"]:
+            message = detail.get("message", "")
+            for field in detail.get("fields") or []:
+                if field in columns:
+                    field_messages.setdefault(field, [])
+                    if message and message not in field_messages[field]:
+                        field_messages[field].append(message)
+
+    for field, col_idx in columns.items():
+        cell = ws.cell(row_index, col_idx)
+        if not needs_review:
+            if cell.fill.fill_type == "solid" and cell.fill.start_color.rgb in (
+                FILL_REVIEW_ROW_YELLOW.start_color.rgb,
+                FILL_REVIEW_CELL_RED.start_color.rgb,
+                "00FFF2CC",
+                "00FCE4D6",
+            ):
+                cell.fill = PatternFill(fill_type=None)
+                cell.font = FONT_DATA
+                changed = True
+            if cell.comment is not None and cell.comment.author == "Epic Advice Monitor":
+                cell.comment = None
+                changed = True
+            continue
+
+        if field in field_messages:
+            note_text = "\n".join(field_messages[field])
+            if cell.fill.start_color.rgb != FILL_REVIEW_CELL_RED.start_color.rgb or cell.fill.fill_type != "solid":
+                cell.fill = FILL_REVIEW_CELL_RED
+                changed = True
+            if (
+                not cell.font.bold
+                or cell.font.color is None
+                or cell.font.color.rgb != FONT_REVIEW_CELL_RED.color.rgb
+            ):
+                cell.font = FONT_REVIEW_CELL_RED
+                changed = True
+            if cell.comment is None or cell.comment.text != note_text:
+                comment = Comment(note_text, "Epic Advice Monitor")
+                comment.width = 320
+                comment.height = 80
+                cell.comment = comment
+                changed = True
+        else:
+            if cell.fill.start_color.rgb != FILL_REVIEW_ROW_YELLOW.start_color.rgb or cell.fill.fill_type != "solid":
+                cell.fill = FILL_REVIEW_ROW_YELLOW
+                changed = True
+            if cell.font.bold or (cell.font.color is not None and cell.font.color.rgb == FONT_REVIEW_CELL_RED.color.rgb):
+                cell.font = FONT_DATA
+                changed = True
+            if cell.comment is not None and cell.comment.author == "Epic Advice Monitor":
+                cell.comment = None
+                changed = True
+
+    return changed
 
 
 def last_data_row(sheet: openpyxl.worksheet.worksheet.Worksheet) -> int:
@@ -112,14 +189,14 @@ def _write_usd_formula(cell: Cell, formula: str) -> None:
 def _migrate_usd_equivalent_columns(
     sheet: openpyxl.worksheet.worksheet.Worksheet,
     sheet_name: str,
-) -> None:
+) -> bool:
     headers = [
         cell.value
         for cell in sheet[1]
         if cell.value is not None and str(cell.value).strip()
     ]
     if headers != CITY_LEGACY_SHEET_HEADERS[sheet_name]:
-        return
+        return False
 
     legacy_column_count = len(headers)
     if sheet.max_column > legacy_column_count:
@@ -159,6 +236,7 @@ def _migrate_usd_equivalent_columns(
                 cell,
                 _usd_formula(sheet_name, header, columns, row_index),
             )
+    return True
 
 
 def _first_value(*values: Any) -> Any:
@@ -331,16 +409,20 @@ def sync_records_to_excel(
 
     if target.exists():
         wb = openpyxl.load_workbook(target)
+        dirty = False
     else:
         log(f"Creating City Bank summary workbook at '{target}'")
         wb = create_acceptance_workbook(target)
+        dirty = True
 
     try:
         for sheet_name in CITY_SHEET_HEADERS:
             if sheet_name not in wb.sheetnames:
                 _create_sheet(wb, sheet_name)
+                dirty = True
             else:
-                _migrate_usd_equivalent_columns(wb[sheet_name], sheet_name)
+                if _migrate_usd_equivalent_columns(wb[sheet_name], sheet_name):
+                    dirty = True
             validate_template_headers(wb[sheet_name], sheet_name)
 
         column_maps = {
@@ -351,8 +433,8 @@ def sync_records_to_excel(
             sheet: last_data_row(wb[sheet])
             for sheet in CITY_SHEET_HEADERS
         }
-        existing_keys: Dict[str, Set[Tuple[str, ...]]] = {
-            sheet: set() for sheet in CITY_SHEET_HEADERS
+        existing_rows: Dict[str, Dict[Tuple[str, ...], int]] = {
+            sheet: {} for sheet in CITY_SHEET_HEADERS
         }
 
         for sheet_name, headers in CITY_SHEET_HEADERS.items():
@@ -362,7 +444,7 @@ def sync_records_to_excel(
                     for header, col in column_maps[sheet_name].items()
                 }
                 if row.get(CITY_DOCUMENT_KEYS[sheet_name][0]):
-                    existing_keys[sheet_name].add(_fingerprint(sheet_name, row))
+                    existing_rows[sheet_name][_fingerprint(sheet_name, row)] = row_index
 
         added = skipped = 0
         for record in records:
@@ -377,16 +459,18 @@ def sync_records_to_excel(
                 log(f"[SKIPPED] {record.get('document_type', 'Advice')} has no {reference}")
                 continue
 
+            ws = wb[sheet_name]
+            columns = column_maps[sheet_name]
             key = _fingerprint(sheet_name, row)
-            if key in existing_keys[sheet_name]:
+            if key in existing_rows[sheet_name]:
+                if _apply_review_highlights(ws, existing_rows[sheet_name][key], columns, record):
+                    dirty = True
                 skipped += 1
                 continue
 
-            ws = wb[sheet_name]
             next_rows[sheet_name] += 1
             row_index = next_rows[sheet_name]
             ws.row_dimensions[row_index].height = 20.0
-            columns = column_maps[sheet_name]
 
             for header in CITY_SHEET_HEADERS[sheet_name]:
                 cell = ws.cell(row_index, columns[header])
@@ -408,13 +492,21 @@ def sync_records_to_excel(
                 else:
                     _write_cell(cell, header, row.get(header))
 
-            existing_keys[sheet_name].add(key)
+            _apply_review_highlights(ws, row_index, columns, record)
+            existing_rows[sheet_name][key] = row_index
             added += 1
+            dirty = True
 
-        wb.calculation.fullCalcOnLoad = True
-        wb.calculation.forceFullCalc = True
-        wb.calculation.calcMode = "auto"
-        wb.save(target)
+        if dirty:
+            wb.calculation.fullCalcOnLoad = True
+            wb.calculation.forceFullCalc = True
+            wb.calculation.calcMode = "auto"
+            temp_path = target.with_name(f"{target.stem}.tmp{target.suffix}")
+            try:
+                wb.save(temp_path)
+                temp_path.replace(target)
+            finally:
+                temp_path.unlink(missing_ok=True)
     finally:
         wb.close()
 

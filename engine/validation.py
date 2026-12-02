@@ -3,16 +3,70 @@
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 
-from engine.config import CITY_TOTAL_COMPONENTS, CITY_SHEET_HEADERS
-from engine.excel_sync import record_to_sheet_row
+from engine.config import CITY_SHEET_HEADERS, CITY_TOTAL_COMPONENTS
 from parsers.city import classify_city_advice
 
 _TOLERANCE = 0.01
 
 
-def validate_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
-    """Check extracted values against arithmetic relationships printed in an advice."""
-    issues: List[str] = []
+def _first_value(*values: Any) -> Any:
+    return next((value for value in values if value is not None and value != ""), None)
+
+
+def _charge_amount(record: Dict[str, Any], label: str) -> Any:
+    details = record.get("details") or {}
+    if details.get(label) is not None:
+        return details[label]
+    for charge in record.get("charges") or []:
+        if str(charge.get("description", "")).strip().casefold() == label.casefold():
+            return charge.get("amount")
+    return None
+
+
+def _extract_charge_components(record: Dict[str, Any], sheet_name: str) -> tuple:
+    """Return the two sheet charge values without creating a circular import."""
+    details = record.get("details") or {}
+    if sheet_name == "LC Acceptance":
+        return (
+            _first_value(
+                record.get("acceptance_commission_bdt"),
+                details.get("acceptance_commission"),
+                _charge_amount(record, "Acceptance Commission"),
+            ),
+            _first_value(
+                record.get("swift_charge_bdt"),
+                details.get("swift_charge"),
+                _charge_amount(record, "SWIFT Charge Import Bills"),
+            ),
+        )
+    if sheet_name == "LC Amendment":
+        return (
+            _first_value(
+                details.get("commission_on_amendment"),
+                _charge_amount(record, "Commission on Amendment"),
+            ),
+            _first_value(
+                details.get("swift_charge"),
+                _charge_amount(record, "SWIFT Charge LC Amendment"),
+            ),
+        )
+    if sheet_name == "IWLC Issuance":
+        return (
+            _first_value(
+                details.get("contract_registration_fee"),
+                _charge_amount(record, "Contract Registration Fee"),
+            ),
+            _first_value(
+                details.get("certificate_charge"),
+                _charge_amount(record, "Certificate Charge"),
+            ),
+        )
+    return (None, None)
+
+
+def analyze_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Check extracted values and return issues alongside exact affected sheet columns."""
+    issue_details: List[Dict[str, Any]] = []
     details = record.get("details") or {}
     review_note = details.get("review_notes") or record.get("review_notes")
 
@@ -23,15 +77,24 @@ def validate_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
         )
 
     if sheet_name not in CITY_SHEET_HEADERS:
-        issues.append("Advice type could not be classified for validation.")
+        issue_details.append({
+            "category": "classification",
+            "message": "Advice type could not be classified for validation.",
+            "fields": [],
+        })
     else:
-        row = record_to_sheet_row(record, sheet_name)
         first_charge, second_charge = CITY_TOTAL_COMPONENTS[sheet_name]
-        charge_values = (row.get(first_charge), row.get(second_charge))
+        charge_values = _extract_charge_components(record, sheet_name)
         total_data = record.get("total_debited") or {}
         total = record.get("total_debited_bdt", total_data.get("amount"))
+        total_fields = ["Total Debited (BDT)", "Total Debited (USD Equivalent)"]
+
         if total_data.get("source") == "charge_sum":
-            issues.append("Total Debited: not printed; value was calculated from listed charges.")
+            issue_details.append({
+                "category": "total_debited",
+                "message": "Total Debited: not printed; value was calculated from listed charges.",
+                "fields": ["Total Debited (BDT)", "Total Debited (USD Equivalent)"],
+            })
         if any(value is None for value in charge_values) or total is None:
             missing = [
                 header for header, value in zip((first_charge, second_charge), charge_values)
@@ -39,34 +102,50 @@ def validate_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
             ]
             if total is None:
                 missing.append("Total Debited (BDT)")
-            issues.append(
-                "Total Debited check unavailable; missing "
-                + ", ".join(missing)
-                + "."
-            )
+            issue_details.append({
+                "category": "total_debited",
+                "message": (
+                    "Total Debited check unavailable; missing "
+                    + ", ".join(missing)
+                    + "."
+                ),
+                "fields": missing,
+            })
         else:
             try:
                 charges_total = sum(Decimal(str(value)) for value in charge_values)
                 printed_total = Decimal(str(total))
                 difference = printed_total - charges_total
                 if abs(difference) > Decimal(str(_TOLERANCE)):
-                    issues.append(
-                        f"Total Debited: expected BDT {charges_total:,.2f}; "
-                        f"document BDT {printed_total:,.2f}; "
-                        f"mismatch {difference:+,.2f} BDT."
-                    )
+                    issue_details.append({
+                        "category": "total_debited",
+                        "message": (
+                            f"Total Debited: expected BDT {charges_total:,.2f}; "
+                            f"document BDT {printed_total:,.2f}; "
+                            f"mismatch {difference:+,.2f} BDT."
+                        ),
+                        "fields": total_fields,
+                    })
             except (InvalidOperation, TypeError, ValueError):
-                issues.append("Total Debited check failed: amount is not numeric.")
+                issue_details.append({
+                    "category": "total_debited",
+                    "message": "Total Debited check failed: amount is not numeric.",
+                    "fields": total_fields,
+                })
 
         conversion_values: Optional[tuple] = None
+        fx_value_fields: List[str] = []
         if sheet_name == "LC Amendment":
             lc_value = details.get("lc_value") or {}
             conversion_values = (lc_value.get("USD"), lc_value.get("BDT"))
+            fx_value_fields = ["LC Value (BDT)", "LC Value (USD Equivalent)"]
         elif sheet_name == "IWLC Issuance":
             iwlc_value = details.get("iwlc_value") or details.get("lc_value") or {}
             conversion_values = (iwlc_value.get("USD"), iwlc_value.get("BDT"))
+            fx_value_fields = ["IWLC Value (BDT)", "IWLC Value (USD Equivalent)"]
 
         rate = details.get("conversion_rate")
+        fx_mismatch_detected = False
         if conversion_values and all(value is not None for value in conversion_values) and rate is not None:
             try:
                 usd_value, bdt_value = (Decimal(str(value)) for value in conversion_values)
@@ -85,19 +164,63 @@ def validate_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 )
                 if abs(difference) > Decimal(str(_TOLERANCE)):
+                    fx_mismatch_detected = True
                     value_label = "LC Value" if sheet_name == "LC Amendment" else "IWLC Value"
-                    issues.append(
-                        f"{value_label}: expected BDT {expected_bdt:,.2f}; "
-                        f"document BDT {bdt_value:,.2f}; "
-                        f"mismatch {difference:+,.2f} BDT."
-                    )
+                    issue_details.append({
+                        "category": "fx_conversion",
+                        "message": (
+                            f"{value_label}: expected BDT {expected_bdt:,.2f}; "
+                            f"document BDT {bdt_value:,.2f}; "
+                            f"mismatch {difference:+,.2f} BDT."
+                        ),
+                        "fields": fx_value_fields,
+                    })
             except (InvalidOperation, TypeError, ValueError):
-                issues.append("Currency conversion check failed: amount or rate is invalid.")
+                fx_mismatch_detected = True
+                issue_details.append({
+                    "category": "fx_conversion",
+                    "message": "Currency conversion check failed: amount or rate is invalid.",
+                    "fields": fx_value_fields + ["Conversion Rate"],
+                })
 
     if review_note:
-        issues.append(str(review_note))
+        note_str = str(review_note)
+        is_duplicate_fx_note = (
+            fx_mismatch_detected
+            and "USD/BDT values do not reconcile" in note_str
+        )
+        if not is_duplicate_fx_note:
+            fallback_fields = []
+            if "USD/BDT" in note_str and sheet_name in ("LC Amendment", "IWLC Issuance"):
+                prefix = "LC Value" if sheet_name == "LC Amendment" else "IWLC Value"
+                fallback_fields = [f"{prefix} (BDT)", f"{prefix} (USD Equivalent)"]
+            issue_details.append({
+                "category": "review_note",
+                "message": note_str,
+                "fields": fallback_fields,
+            })
 
+    flagged_fields: List[str] = []
+    seen_fields = set()
+    for item in issue_details:
+        for field in item["fields"]:
+            if field not in seen_fields:
+                seen_fields.add(field)
+                flagged_fields.append(field)
+
+    issues = [item["message"] for item in issue_details]
     return {
         "status": "needs_review" if issues else "verified",
         "issues": issues,
+        "issue_details": issue_details,
+        "flagged_fields": flagged_fields,
+    }
+
+
+def validate_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Check extracted values against arithmetic relationships printed in an advice."""
+    result = analyze_city_record(record)
+    return {
+        "status": result["status"],
+        "issues": result["issues"],
     }

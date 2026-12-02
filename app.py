@@ -2,16 +2,19 @@
 """City Bank auto-sync pipeline with a read-only monitoring dashboard."""
 
 import argparse
+import email
+import hashlib
 import json
 import mimetypes
 import os
+import re
 import sys
 import threading
 import urllib.parse
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
 
@@ -22,6 +25,7 @@ from engine.config import (
     CITY_TOTAL_COMPONENTS,
     CITY_USD_EQUIVALENT_COLUMNS,
     INPUT_DIR,
+    OUTPUT_JSON,
     POLL_INTERVAL,
     REGISTRY_PATH,
     TARGET_EXCEL,
@@ -31,12 +35,41 @@ from engine.dedup import load_registry
 from engine.excel_sync import convert_bdt_to_usd, record_to_sheet_row
 from engine.records import load_records
 from engine.utils import parse_date
-from engine.validation import validate_city_record
+from engine.validation import analyze_city_record, validate_city_record
 from engine.watcher import scan_and_process
 from parsers.city import classify_city_advice
 
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per request
+
+
+def parse_multipart_form(
+    body: bytes, content_type: str
+) -> Tuple[Dict[str, str], List[Tuple[str, str, bytes]]]:
+    """Parse multipart/form-data without external dependencies."""
+    msg_bytes = b"Content-Type: " + content_type.encode("utf-8") + b"\r\n\r\n" + body
+    msg = email.message_from_bytes(msg_bytes)
+    fields: Dict[str, str] = {}
+    files: List[Tuple[str, str, bytes]] = []
+
+    for part in msg.walk():
+        cd = part.get("Content-Disposition", "")
+        if not cd or part.is_multipart():
+            continue
+        name_match = re.search(r'name="([^"]+)"', cd)
+        filename_match = re.search(r'filename="([^"]+)"', cd)
+        field_name = name_match.group(1) if name_match else None
+        filename = filename_match.group(1) if filename_match else None
+        payload = part.get_payload(decode=True) or b""
+
+        if filename:
+            clean_name = Path(filename.replace("\\", "/")).name
+            files.append((field_name or "files", clean_name, payload))
+        elif field_name:
+            fields[field_name] = payload.decode("utf-8", errors="ignore").strip()
+
+    return fields, files
 
 _pipeline_lock = threading.Lock()
 _state_lock = threading.Lock()
@@ -46,6 +79,18 @@ _pipeline_state: Dict[str, Any] = {
     "last_error": None,
     "new_records": 0,
 }
+
+_cache_lock = threading.Lock()
+_records_cache: Dict[str, Any] = {"key": None, "payload": None, "etag": None}
+_stats_cache: Dict[str, Any] = {"key": None, "payload": None}
+
+
+def _file_stamp(path: Path) -> Optional[Tuple[int, int]]:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def background_auto_sync_loop(stop_event: threading.Event) -> None:
@@ -152,11 +197,20 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         sys.stdout.write(f"[{self.log_date_time_string()}] {self.command} {self.path} - {message}\n")
         sys.stdout.flush()
 
-    def send_json(self, data: Any, status: int = 200) -> None:
+    def send_json(self, data: Any, status: int = 200, etag: Optional[str] = None) -> None:
+        if etag and self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
         content = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
+        if etag:
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(content)
 
@@ -184,6 +238,13 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404, "Endpoint not found")
 
+    def do_POST(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/upload":
+            self.handle_api_upload()
+        else:
+            self.send_error(404, "Endpoint not found")
+
     def send_file(self, file_path: Path, content_type: str) -> None:
         if not file_path.is_file():
             self.send_error(404, "File not found")
@@ -192,45 +253,63 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.end_headers()
         self.wfile.write(content)
 
     def handle_api_stats(self) -> None:
-        records = [record for record in load_records() if _is_city_record(record)]
-        records_by_sheet = {sheet_name: 0 for sheet_name in CITY_SHEET_HEADERS}
-        for record in records:
-            sheet_name = _record_sheet(record)
-            if sheet_name in records_by_sheet:
-                records_by_sheet[sheet_name] += 1
-        records = [
-            record for record in records
-            if _record_sheet(record) in CITY_SHEET_HEADERS
-        ]
-        checks = [validate_city_record(record) for record in records]
-        registry = load_registry(REGISTRY_PATH)
-        received_statuses = {"success", "duplicate", "failed"}
-        total_received = sum(
-            1 for entry in registry.values()
-            if entry.get("status") in received_statuses
-        )
+        cache_key = (_file_stamp(OUTPUT_JSON), _file_stamp(REGISTRY_PATH), TARGET_EXCEL.exists())
+        with _cache_lock:
+            cached = _stats_cache["payload"] if _stats_cache["key"] == cache_key else None
+
+        if cached is None:
+            records = [record for record in load_records() if _is_city_record(record)]
+            records_by_sheet = {sheet_name: 0 for sheet_name in CITY_SHEET_HEADERS}
+            for record in records:
+                sheet_name = _record_sheet(record)
+                if sheet_name in records_by_sheet:
+                    records_by_sheet[sheet_name] += 1
+            records = [
+                record for record in records
+                if _record_sheet(record) in CITY_SHEET_HEADERS
+            ]
+            checks = [validate_city_record(record) for record in records]
+            registry = load_registry(REGISTRY_PATH)
+            received_statuses = {"success", "duplicate", "failed"}
+            total_received = sum(
+                1 for entry in registry.values()
+                if str(entry.get("bank", "CITY")).upper() == "CITY"
+                and entry.get("status") in received_statuses
+            )
+            cached = {
+                "total_received": total_received,
+                "total_records": sum(records_by_sheet.values()),
+                "records_by_sheet": records_by_sheet,
+                "verified_records": sum(1 for check in checks if check["status"] == "verified"),
+                "records_needing_review": sum(
+                    1 for check in checks if check["status"] == "needs_review"
+                ),
+                "excel_exists": TARGET_EXCEL.exists(),
+                "excel_filename": TARGET_EXCEL.name,
+            }
+            with _cache_lock:
+                _stats_cache["key"] = cache_key
+                _stats_cache["payload"] = cached
 
         with _state_lock:
             state = dict(_pipeline_state)
 
-        self.send_json({
-            "total_received": total_received,
-            "total_records": sum(records_by_sheet.values()),
-            "records_by_sheet": records_by_sheet,
-            "verified_records": sum(1 for check in checks if check["status"] == "verified"),
-            "records_needing_review": sum(
-                1 for check in checks if check["status"] == "needs_review"
-            ),
-            "excel_exists": TARGET_EXCEL.exists(),
-            "excel_filename": TARGET_EXCEL.name,
-            "pipeline": state,
-        })
+        payload = {**cached, "pipeline": state}
+        etag = f'"{hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]}"'
+        self.send_json(payload, etag=etag)
 
     def handle_api_records(self) -> None:
+        cache_key = (_file_stamp(TARGET_EXCEL), _file_stamp(OUTPUT_JSON))
+        with _cache_lock:
+            if _records_cache["key"] == cache_key and _records_cache["payload"] is not None:
+                self.send_json(_records_cache["payload"], etag=_records_cache["etag"])
+                return
+
         records_by_key = {}
         for record in load_records():
             if not _is_city_record(record):
@@ -244,7 +323,11 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
             ))] = record
 
         if not TARGET_EXCEL.exists():
-            self.send_json({"records": []})
+            payload = {"records": []}
+            etag = '"empty-records"'
+            with _cache_lock:
+                _records_cache.update(key=cache_key, payload=payload, etag=etag)
+            self.send_json(payload, etag=etag)
             return
 
         records = []
@@ -269,9 +352,11 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
                         record = records_by_key.get(
                             (sheet_name, _workbook_record_key(sheet_name, row))
                         )
-                        check = validate_city_record(record) if record else {
+                        check = analyze_city_record(record) if record else {
                             "status": "not_checked",
                             "issues": [],
+                            "issue_details": [],
+                            "flagged_fields": [],
                         }
                         records.append({
                             "advice_type": sheet_name,
@@ -281,13 +366,19 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
                             "vendor_name": row.get("Vendor Name"),
                             "data_check": check["status"],
                             "data_check_details": check["issues"],
+                            "issue_details": check["issue_details"],
+                            "flagged_fields": check["flagged_fields"],
                             "values": row,
                         })
             finally:
                 workbook.close()
 
         records.sort(key=lambda item: str(item.get("advice_date") or ""), reverse=True)
-        self.send_json({"records": records})
+        payload = {"records": records}
+        etag = f'"{hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]}"'
+        with _cache_lock:
+            _records_cache.update(key=cache_key, payload=payload, etag=etag)
+        self.send_json(payload, etag=etag)
 
     def handle_api_registry(self) -> None:
         entries = []
@@ -297,15 +388,25 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
             if record.get("source_sha256")
         }
         for file_hash, entry in load_registry(REGISTRY_PATH).items():
+            if str(entry.get("bank", "CITY")).upper() != "CITY":
+                continue
             item = dict(entry)
             record = records_by_hash.get(file_hash)
             if record:
                 check = validate_city_record(record)
                 item["data_check"] = check["status"]
                 item["data_check_details"] = check["issues"]
+                details = record.get("details") or {}
+                item["reference"] = (
+                    details.get("lc_number")
+                    or details.get("iwlc_number")
+                    or record.get("lc_number")
+                    or ""
+                )
             else:
                 item["data_check"] = "not_checked"
                 item["data_check_details"] = []
+                item["reference"] = ""
             item["hash"] = file_hash[:12]
             entries.append(item)
         entries.sort(key=lambda item: item.get("timestamp", ""), reverse=True)
@@ -331,6 +432,91 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def handle_api_upload(self) -> None:
+        content_type = self.headers.get("Content-Type", "")
+        if not content_type.lower().startswith("multipart/form-data"):
+            self.send_json({"error": "Invalid Content-Type; expected multipart/form-data."}, status=400)
+            return
+
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.send_json({"error": "Invalid Content-Length header."}, status=400)
+            return
+
+        if content_length <= 0:
+            self.send_json({"error": "Empty upload request."}, status=400)
+            return
+        if content_length > MAX_UPLOAD_BYTES:
+            self.send_json({"error": "Upload exceeds 50 MB batch limit."}, status=413)
+            return
+
+        body = self.rfile.read(content_length)
+        _, files = parse_multipart_form(body, content_type)
+        if not files:
+            self.send_json({"error": "No files were included in the upload."}, status=400)
+            return
+
+        target_dir = INPUT_DIR / "CITY"
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        saved_files: List[str] = []
+        skipped_invalid: List[str] = []
+
+        for _, filename, payload in files:
+            if not filename or filename.startswith(("~", ".")) or not filename.lower().endswith(".pdf"):
+                skipped_invalid.append(filename or "(unnamed)")
+                continue
+            if not payload or not payload.lstrip().startswith(b"%PDF-"):
+                skipped_invalid.append(filename)
+                continue
+            dest = (target_dir / filename).resolve()
+            if target_dir.resolve() not in dest.parents:
+                skipped_invalid.append(filename)
+                continue
+            dest.write_bytes(payload)
+            saved_files.append(filename)
+
+        if not saved_files:
+            self.send_json(
+                {
+                    "error": "No valid PDF files found in upload.",
+                    "skipped_invalid": skipped_invalid,
+                },
+                status=400,
+            )
+            return
+
+        try:
+            with _pipeline_lock:
+                new_records = scan_and_process()
+            with _state_lock:
+                _pipeline_state.update(
+                    status="running",
+                    last_sync=datetime.now().isoformat(timespec="seconds"),
+                    last_error=None,
+                    new_records=new_records,
+                )
+        except Exception as exc:
+            log(f"[UPLOAD SYNC ERROR] {exc}")
+            with _state_lock:
+                _pipeline_state.update(status="error", last_error=str(exc))
+            self.send_json({"error": f"Files saved, but extraction failed: {exc}"}, status=500)
+            return
+
+        self.send_json(
+            {
+                "success": True,
+                "uploaded": saved_files,
+                "skipped_invalid": skipped_invalid,
+                "new_records": new_records,
+                "message": (
+                    f"Uploaded {len(saved_files)} PDF(s) to inputs/CITY. "
+                    f"Extracted {new_records} new advice record(s)."
+                ),
+            }
+        )
 
 
 def run_server(host: str = "0.0.0.0", port: int = 5000) -> None:

@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
-from engine.utils import format_date_str
 
 
 def compute_file_hash(path: Path) -> str:
@@ -40,41 +39,6 @@ def get_transaction_fingerprint(record: Dict[str, Any]) -> str:
             except (ValueError, TypeError):
                 amount = str(total_val).strip()
     return f"{doc_type}|{bank_name}|{num}|{bank_date}|{bill_id}|{amendment}|{amount}".upper()
-
-
-def make_excel_transaction_fingerprint(
-    doc_type: Any, bank_name: Any, lc_iwlc_num: Any, bank_date: Any,
-    bill_id: Any, amendment: Any, total_amount: Any
-) -> str:
-    """Construct key for Tier 3 Excel row deduplication in Unified_Data."""
-    dt = str(doc_type or "").strip().upper()
-    bn = str(bank_name or "").strip().upper()
-    num = str(lc_iwlc_num or "").strip()
-    bdate = format_date_str(bank_date)
-    bid = str(bill_id or "").strip()
-    amd = str(amendment or "").strip()
-    amt = ""
-    if total_amount is not None and str(total_amount).strip() != "":
-        try:
-            amt = f"{float(total_amount):.2f}"
-        except (ValueError, TypeError):
-            amt = str(total_amount).strip()
-    return f"{dt}|{bn}|{num}|{bdate}|{bid}|{amd}|{amt}".upper()
-
-
-def make_excel_charge_fingerprint(doc_type: Any, lc_iwlc_num: Any, seq: Any, desc: Any, amount: Any) -> str:
-    """Construct key for Tier 3 Excel row deduplication in Charges."""
-    dt = str(doc_type or "").strip().upper()
-    num = str(lc_iwlc_num or "").strip()
-    s = str(seq or "").strip()
-    d = str(desc or "").strip().upper()
-    amt = ""
-    if amount is not None and str(amount).strip() != "":
-        try:
-            amt = f"{float(amount):.2f}"
-        except (ValueError, TypeError):
-            amt = str(amount).strip()
-    return f"{dt}|{num}|{s}|{d}|{amt}"
 
 
 def load_registry(path: Path) -> Dict[str, Any]:

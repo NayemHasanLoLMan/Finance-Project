@@ -8,7 +8,7 @@ if ($installed -and $installed.Source -notlike '*WindowsApps*') {
     $candidates = @($candidates[0], $installed.Source, $candidates[1])
 }
 $pythonExecutable = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $pythonExecutable) { throw 'Install Python and requirements.txt, then run python main.py --once.' }
+if (-not $pythonExecutable) { throw 'Install Python and requirements.txt, then run python app.py (or python main.py --once).' }
 
 # The monitoring dashboard is the default entry point. Use "pipeline" for CLI mode.
 $usePipeline = $args.Count -gt 0 -and ($args[0] -eq 'pipeline' -or $args[0] -eq 'once' -or $args[0] -eq '--once')

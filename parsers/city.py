@@ -215,8 +215,14 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
         charges.append({"description": "Acceptance Commission", "currency": "BDT", "amount": comm_val})
         details["acceptance_commission"] = comm_val
 
-    # SWIFT Charge Import Bills / LC Amendment
-    sw_match = re.search(r"SWIFT Charge(?:\s+[^\n\r]+)?\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+    # SWIFT Charge Import Bills / LC Amendment.
+    # The label suffix may not contain digits, so a same-line amount such as
+    # "SWIFT Charge Import Bills BDT 300.00" is captured in full.
+    sw_match = re.search(
+        r"SWIFT Charge\b[^\n\d]*?\s*(?:BDT\s*)?(\d[\d,]*(?:\.\d+)?)",
+        text,
+        re.IGNORECASE,
+    )
     if sw_match:
         # Determine specific description
         desc = "SWIFT Charge Import Bills"

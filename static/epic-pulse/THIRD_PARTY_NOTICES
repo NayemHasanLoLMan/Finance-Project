@@ -9,20 +9,20 @@ those licences require.
 CONTENTS
 ===============================================================================
 
-  1. Exo (typeface)          ui-kit/assets/fonts/*.woff2
+  1. Exo (typeface)          static/epic-pulse/assets/fonts/*.woff2
                              SIL Open Font License 1.1
 
-  2. Ionicons                14 of the 42 glyphs in ui-kit/js/ep-icons.js
+  2. Ionicons                14 of the 42 glyphs in static/epic-pulse/js/ep-icons.js
                              MIT
 
 ===============================================================================
 1. EXO
 ===============================================================================
 
-Applies to:  ui-kit/assets/fonts/exo-latin.woff2
-             ui-kit/assets/fonts/exo-latin-ext.woff2
-             ui-kit/assets/fonts/exo-vietnamese.woff2
-             and the @font-face declarations in ui-kit/css/ep-fonts.css
+Applies to:  static/epic-pulse/assets/fonts/exo-latin.woff2
+             static/epic-pulse/assets/fonts/exo-latin-ext.woff2
+             static/epic-pulse/assets/fonts/exo-vietnamese.woff2
+             and the @font-face declarations in static/epic-pulse/css/ep-fonts.css
 
 Exo is the interface typeface: every screen renders in it, at weights 400 and
 700. The three files here are the latin, latin-ext and vietnamese subsets of
@@ -135,7 +135,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 2. IONICONS
 ===============================================================================
 
-Applies to:  14 glyphs in ui-kit/js/ep-icons.js — home, bell, chart, rocket,
+Applies to:  14 glyphs in static/epic-pulse/js/ep-icons.js — home, bell, chart, rocket,
              check-circle, globe, person, docs, arrow-forward, calendar,
              settings, build, person-circle, doc-text
 

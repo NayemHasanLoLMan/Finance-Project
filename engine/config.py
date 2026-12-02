@@ -40,7 +40,11 @@ INPUT_DIR = (BASE_DIR / os.getenv("INPUT_DIR", "inputs")).resolve()
 OUTPUT_JSON = (BASE_DIR / os.getenv("OUTPUT_JSON", "data/records.json")).resolve()
 TARGET_EXCEL = (BASE_DIR / os.getenv("TARGET_EXCEL", "City_Bank_Advice_Summary.xlsx")).resolve()
 REGISTRY_PATH = (BASE_DIR / os.getenv("REGISTRY_PATH", "data/registry.json")).resolve()
+DB_PATH = (BASE_DIR / os.getenv("DB_PATH", "data/trade_advices.db")).resolve()
 POLL_INTERVAL = _env_float("POLL_INTERVAL", 3.0)
+
+# Cross-process lock file: only one pipeline process (dashboard or CLI) syncs at a time.
+LOCK_PATH = REGISTRY_PATH.parent / ".pipeline.lock"
 
 # Active bank folders — focused exclusively on City Bank PLC
 BANK_FOLDERS = ["CITY"]
@@ -225,10 +229,6 @@ def _validate_sheet_templates() -> None:
 
 
 _validate_sheet_templates()
-
-# Backward compatibility aliases (kept for external scripts).
-UNIFIED_HEADERS = CITY_ACCEPTANCE_HEADERS
-EXTRA_COLUMNS: List[Any] = []
 
 # Excel Formatting Constants
 FMT_CURRENCY = r"#,##0.00"

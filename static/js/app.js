@@ -1,23 +1,96 @@
 document.addEventListener('DOMContentLoaded', () => {
+    // -----------------------------------------------------------------
+    // State
+    // -----------------------------------------------------------------
     let adviceRecords = [];
+    let registryEntries = [];
     const expandedRecordKeys = new Set();
-    let registryJson = '';
+    let seenRecordKeys = new Set();
+    let newlyAddedKeys = new Set();
+    let initialLoadDone = false;
+
+    let recordsEtag = null;
+    let statsEtag = null;
     let recordsRequestActive = false;
     let registryRequestActive = false;
 
-    const tabButtons = document.querySelectorAll('.tab-btn');
-    const tabPanes = document.querySelectorAll('.tab-pane');
+    let filterType = 'ALL';
+    let filterCheck = 'ALL';
+    let filterMonth = 'ALL';
+    let filterLogStatus = 'ALL';
+    let sortField = 'advice_date';
+    let sortDir = 'desc';
+
+    let lastSyncIso = null;
+    let dismissedError = null;
+    let pollDelayMs = 3000;
+    let pollTimerId = null;
+    let stagedFiles = [];
+
+    // -----------------------------------------------------------------
+    // DOM References
+    // -----------------------------------------------------------------
+    const tabButtons = Array.from(document.querySelectorAll('.tab-btn'));
+    const tabPanes = Array.from(document.querySelectorAll('.tab-pane'));
     const statusIndicator = document.getElementById('system-status');
     const statusLabel = document.getElementById('status-label');
+    const btnDownloadExcel = document.getElementById('btn-download-excel');
+    const btnToggleUpload = document.getElementById('btn-toggle-upload');
+    const uploadPanel = document.getElementById('upload-panel');
+    const btnCloseUpload = document.getElementById('btn-close-upload');
+    const fileInputSingle = document.getElementById('file-input-single');
+    const fileInputBulk = document.getElementById('file-input-bulk');
+    const btnPickSingle = document.getElementById('btn-pick-single');
+    const btnPickBulk = document.getElementById('btn-pick-bulk');
+    const pdfDropzone = document.getElementById('pdf-dropzone');
+    const stagedFilesWrap = document.getElementById('staged-files-wrap');
+    const stagedFilesSummary = document.getElementById('staged-files-summary');
+    const stagedFilesList = document.getElementById('staged-files-list');
+    const btnClearStaged = document.getElementById('btn-clear-staged');
+    const btnSubmitUpload = document.getElementById('btn-submit-upload');
+    const uploadResult = document.getElementById('upload-result');
+
+    const errorBanner = document.getElementById('error-banner');
+    const errorBannerMessage = document.getElementById('error-banner-message');
+    const errorBannerClose = document.getElementById('error-banner-close');
+    const staleNotice = document.getElementById('stale-notice');
+
+    const kpiCardReceived = document.getElementById('kpi-card-received');
+    const kpiCardExtracted = document.getElementById('kpi-card-extracted');
+    const kpiCardVerified = document.getElementById('kpi-card-verified');
+    const kpiCardReview = document.getElementById('kpi-card-review');
     const kpiTotalRecords = document.getElementById('kpi-total-records');
     const kpiTotalReceived = document.getElementById('kpi-total-received');
     const kpiVerified = document.getElementById('kpi-verified');
     const kpiNeedsReview = document.getElementById('kpi-needs-review');
+
     const tabRecordsCount = document.getElementById('tab-records-count');
+    const tabFailedCount = document.getElementById('tab-failed-count');
+
+    const monthFilter = document.getElementById('month-filter');
     const recordSearch = document.getElementById('record-search');
+    const recordSearchClear = document.getElementById('record-search-clear');
+    const typeFilterPills = document.querySelectorAll('#type-filter-pills .filter-pill');
+    const checkFilterPills = document.querySelectorAll('#check-filter-pills .filter-pill');
+    const btnResetFilters = document.getElementById('btn-reset-filters');
+
+    const totalsBdt = document.getElementById('totals-bdt');
+    const totalsUsd = document.getElementById('totals-usd');
+    const totalsBreakdown = document.getElementById('totals-breakdown');
+
+    const sortButtons = document.querySelectorAll('.sort-btn');
     const recordsTbody = document.getElementById('records-tbody');
     const recordsSummaryCount = document.getElementById('records-summary-count');
+
+    const logStatusPills = document.querySelectorAll('#log-status-pills .filter-pill');
+    const logFailedCount = document.getElementById('log-failed-count');
     const registryTbody = document.getElementById('registry-tbody');
+    const registrySummaryCount = document.getElementById('registry-summary-count');
+
+    // -----------------------------------------------------------------
+    // Formatting Helpers
+    // -----------------------------------------------------------------
+    const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
     function escapeHtml(value) {
         return String(value)
@@ -28,6 +101,13 @@ document.addEventListener('DOMContentLoaded', () => {
             .replace(/'/g, '&#39;');
     }
 
+    function formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+        return `${(bytes / (1024 ** idx)).toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+    }
+
     function formatCurrency(value) {
         const number = Number(value);
         return Number.isFinite(number)
@@ -35,8 +115,39 @@ document.addEventListener('DOMContentLoaded', () => {
             : '-';
     }
 
+    function formatDisplayDate(value) {
+        if (!value) return '-';
+        const str = String(value).trim();
+        const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
+        if (isoMatch) {
+            const year = isoMatch[1];
+            const monthIdx = parseInt(isoMatch[2], 10) - 1;
+            const day = isoMatch[3];
+            if (monthIdx >= 0 && monthIdx < 12) {
+                return `${day} ${MONTHS_SHORT[monthIdx]} ${year}`;
+            }
+        }
+        return str;
+    }
+
+    function formatRelativeTime(isoString) {
+        if (!isoString) return '';
+        const parsed = new Date(isoString);
+        if (Number.isNaN(parsed.getTime())) return '';
+        const diffSec = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 1000));
+        if (diffSec < 5) return 'just now';
+        if (diffSec < 60) return `${diffSec}s ago`;
+        const diffMin = Math.floor(diffSec / 60);
+        if (diffMin < 60) return `${diffMin}m ago`;
+        const diffHr = Math.floor(diffMin / 60);
+        if (diffHr < 24) return `${diffHr}h ago`;
+        const diffDays = Math.floor(diffHr / 24);
+        return `${diffDays}d ago`;
+    }
+
     function formatCell(header, value) {
         if (value === null || value === undefined || value === '') return '-';
+        if (header.includes('Date')) return formatDisplayDate(value);
         if (typeof value === 'number' && (header.includes('(USD') || header.includes('(BDT)'))) {
             return formatCurrency(value);
         }
@@ -55,6 +166,193 @@ document.addEventListener('DOMContentLoaded', () => {
         ]);
     }
 
+    // -----------------------------------------------------------------
+    // Status Pill & Error Banner
+    // -----------------------------------------------------------------
+    function updateSyncLabel() {
+        if (!statusLabel || !statusIndicator) return;
+        if (statusIndicator.classList.contains('pipeline-error')) return;
+        if (!lastSyncIso) {
+            statusLabel.textContent = 'Starting pipeline...';
+            return;
+        }
+        const rel = formatRelativeTime(lastSyncIso);
+        statusLabel.textContent = rel === 'just now' ? 'Synced just now' : `Synced ${rel}`;
+    }
+
+    function showErrorBanner(message) {
+        if (!errorBanner || !errorBannerMessage) return;
+        if (dismissedError === message) return;
+        errorBannerMessage.textContent = message;
+        errorBanner.hidden = false;
+    }
+
+    function hideErrorBanner() {
+        if (!errorBanner) return;
+        errorBanner.hidden = true;
+    }
+
+    if (errorBannerClose) {
+        errorBannerClose.addEventListener('click', () => {
+            dismissedError = errorBannerMessage ? errorBannerMessage.textContent : null;
+            hideErrorBanner();
+        });
+    }
+
+    setInterval(updateSyncLabel, 1000);
+
+    // -----------------------------------------------------------------
+    // Tab Switching (WAI-ARIA)
+    // -----------------------------------------------------------------
+    function activateTab(targetId, focusTab = false) {
+        tabButtons.forEach(btn => {
+            const isSelected = btn.getAttribute('data-tab') === targetId;
+            btn.classList.toggle('active', isSelected);
+            btn.setAttribute('aria-selected', String(isSelected));
+            btn.setAttribute('tabindex', isSelected ? '0' : '-1');
+            if (isSelected && focusTab) btn.focus();
+        });
+        tabPanes.forEach(pane => {
+            const isActive = pane.id === targetId;
+            pane.classList.toggle('active', isActive);
+            pane.hidden = !isActive;
+        });
+        if (targetId === 'tab-registry') {
+            loadRegistry();
+        }
+    }
+
+    tabButtons.forEach((button, idx) => {
+        button.addEventListener('click', () => activateTab(button.getAttribute('data-tab')));
+        button.addEventListener('keydown', event => {
+            let nextIdx = null;
+            if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabButtons.length;
+            else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+            else if (event.key === 'Home') nextIdx = 0;
+            else if (event.key === 'End') nextIdx = tabButtons.length - 1;
+            if (nextIdx !== null) {
+                event.preventDefault();
+                activateTab(tabButtons[nextIdx].getAttribute('data-tab'), true);
+            }
+        });
+    });
+
+    // -----------------------------------------------------------------
+    // Filters, KPIs & Sorting
+    // -----------------------------------------------------------------
+    function syncFilterControls() {
+        typeFilterPills.forEach(pill => {
+            pill.classList.toggle('active', pill.dataset.type === filterType);
+        });
+        checkFilterPills.forEach(pill => {
+            pill.classList.toggle('active', pill.dataset.check === filterCheck);
+        });
+        if (kpiCardExtracted) {
+            kpiCardExtracted.classList.toggle('is-active', filterType === 'ALL' && filterCheck === 'ALL');
+        }
+        if (kpiCardVerified) {
+            kpiCardVerified.classList.toggle('is-active', filterCheck === 'verified');
+        }
+        if (kpiCardReview) {
+            kpiCardReview.classList.toggle('is-active', filterCheck === 'needs_review');
+        }
+        const query = (recordSearch ? recordSearch.value : '').trim();
+        const hasFilters = filterType !== 'ALL' || filterCheck !== 'ALL' || filterMonth !== 'ALL' || query.length > 0;
+        if (btnResetFilters) btnResetFilters.hidden = !hasFilters;
+        if (recordSearchClear) recordSearchClear.hidden = query.length === 0;
+    }
+
+    function populateMonthOptions() {
+        if (!monthFilter) return;
+        const months = new Set();
+        adviceRecords.forEach(rec => {
+            const d = String(rec.advice_date || '');
+            if (/^\d{4}-\d{2}/.test(d)) months.add(d.slice(0, 7));
+        });
+        const sorted = Array.from(months).sort().reverse();
+        const current = filterMonth;
+        monthFilter.innerHTML = '<option value="ALL">All months</option>' + sorted.map(ym => {
+            const [y, m] = ym.split('-');
+            const label = `${MONTHS_SHORT[parseInt(m, 10) - 1] || m} ${y}`;
+            return `<option value="${escapeHtml(ym)}">${escapeHtml(label)}</option>`;
+        }).join('');
+        if (sorted.includes(current)) {
+            monthFilter.value = current;
+        } else {
+            filterMonth = 'ALL';
+            monthFilter.value = 'ALL';
+        }
+    }
+
+    function getFilteredSortedRecords() {
+        const query = (recordSearch ? recordSearch.value : '').trim().toLowerCase();
+        const filtered = adviceRecords.filter(record => {
+            if (filterType !== 'ALL' && record.advice_type !== filterType) return false;
+            if (filterCheck !== 'ALL' && record.data_check !== filterCheck) return false;
+            if (filterMonth !== 'ALL') {
+                const dateStr = String(record.advice_date || '');
+                if (!dateStr.startsWith(filterMonth)) return false;
+            }
+            if (!query) return true;
+            const values = Object.values(record.values || {}).map(v => String(v ?? ''));
+            const searchable = [
+                record.advice_type,
+                record.advice_date,
+                formatDisplayDate(record.advice_date),
+                record.reference,
+                record.unit_name,
+                record.vendor_name,
+                ...(record.data_check_details || []),
+                ...values
+            ].join(' ').toLowerCase();
+            return searchable.includes(query);
+        });
+
+        const dirMult = sortDir === 'asc' ? 1 : -1;
+        filtered.sort((a, b) => {
+            let va;
+            let vb;
+            if (sortField === 'total_bdt') {
+                va = Number((a.values || {})['Total Debited (BDT)'] ?? -Infinity);
+                vb = Number((b.values || {})['Total Debited (BDT)'] ?? -Infinity);
+                return (va - vb) * dirMult;
+            }
+            va = String(a[sortField] || '').toLowerCase();
+            vb = String(b[sortField] || '').toLowerCase();
+            if (va < vb) return -1 * dirMult;
+            if (va > vb) return 1 * dirMult;
+            return 0;
+        });
+
+        return filtered;
+    }
+
+    function renderTotalsStrip(filtered) {
+        if (!totalsBdt || !totalsUsd || !totalsBreakdown) return;
+        let totalBdt = 0;
+        let totalUsd = 0;
+        const byType = new Map();
+
+        filtered.forEach(rec => {
+            const values = rec.values || {};
+            const bdt = Number(values['Total Debited (BDT)']);
+            const usd = Number(values['Total Debited (USD Equivalent)']);
+            if (Number.isFinite(bdt)) {
+                totalBdt += bdt;
+                byType.set(rec.advice_type, (byType.get(rec.advice_type) || 0) + bdt);
+            }
+            if (Number.isFinite(usd)) {
+                totalUsd += usd;
+            }
+        });
+
+        totalsBdt.textContent = `BDT ${formatCurrency(totalBdt)}`;
+        totalsUsd.textContent = `(USD ${formatCurrency(totalUsd)} eq.)`;
+        totalsBreakdown.innerHTML = Array.from(byType.entries()).map(([type, amount]) =>
+            `<span class="breakdown-chip"><span>${escapeHtml(type)}</span><strong>BDT ${formatCurrency(amount)}</strong></span>`
+        ).join('');
+    }
+
     function renderDataCheck(record) {
         const checks = {
             verified: ['badge-success', 'Verified'],
@@ -65,75 +363,148 @@ document.addEventListener('DOMContentLoaded', () => {
         return `<span class="badge ${badgeClass}">${label}</span>`;
     }
 
-    function renderIssueSummary(record) {
+    function renderCompactIssue(record) {
         const issues = record.data_check_details || [];
-        if (record.data_check !== 'needs_review' || !issues.length) return '<span class="issue-none">-</span>';
-        return `<div class="issue-summary">${issues.map(issue => `<div class="issue-summary-item">${escapeHtml(issue)}</div>`).join('')}</div>`;
+        if (record.data_check !== 'needs_review' || !issues.length) {
+            return '<span class="issue-none">-</span>';
+        }
+        const first = issues[0].split('.')[0];
+        const prefix = issues.length > 1 ? `${issues.length} issues · ` : '';
+        const text = `${prefix}${first}`;
+        return `<span class="issue-compact" title="${escapeHtml(issues.join('\n'))}">${escapeHtml(text)}</span>`;
     }
 
-    function validateAdviceValues(adviceType, values) {
-        const chargeFields = {
-            'LC Acceptance': ['Acceptance Commission (BDT)', 'SWIFT Charge Import Bills (BDT)'],
-            'LC Amendment': ['Commission on Amendment (BDT)', 'SWIFT Charge LC Amendment (BDT)'],
-            'IWLC Issuance': ['Contract Registration Fee (BDT)', 'Certificate Charge (BDT)']
+    function getIssueInfo(record) {
+        if (Array.isArray(record.issue_details) && record.issue_details.length) {
+            return {
+                issueDetails: record.issue_details,
+                flaggedFields: Array.isArray(record.flagged_fields) ? record.flagged_fields : [],
+            };
+        }
+        const issueDetails = [];
+        const flaggedFields = [];
+        const seen = new Set();
+        const addFields = (fields, category, message) => {
+            issueDetails.push({ category, message, fields });
+            fields.forEach(f => {
+                if (!seen.has(f)) {
+                    seen.add(f);
+                    flaggedFields.push(f);
+                }
+            });
         };
-        const issues = [];
-        const fields = chargeFields[adviceType] || [];
-        const chargeValues = fields.map(header => values[header]);
-        const total = values['Total Debited (BDT)'];
-        if (chargeValues.some(value => value === null || value === undefined || value === '') || total === null || total === undefined || total === '') {
-            const missing = fields.filter((header, index) => chargeValues[index] === null || chargeValues[index] === undefined || chargeValues[index] === '');
-            if (total === null || total === undefined || total === '') missing.push('Total Debited (BDT)');
-            issues.push(`Total Debited check unavailable; missing ${missing.join(', ')}.`);
-        } else {
-            const chargeTotal = chargeValues.reduce((sum, value) => sum + Number(value), 0);
-            const difference = Number(total) - chargeTotal;
-            if (Math.abs(difference) > 0.01) {
-                issues.push(`Total Debited: expected BDT ${formatCurrency(chargeTotal)}; document BDT ${formatCurrency(Number(total))}; mismatch ${difference >= 0 ? '+' : '-'}${formatCurrency(Math.abs(difference))} BDT.`);
+
+        (record.data_check_details || []).forEach(msg => {
+            if (msg.startsWith('LC Value:') || msg.includes('USD/BDT')) {
+                addFields(['LC Value (BDT)', 'LC Value (USD Equivalent)'], 'fx_conversion', msg);
+            } else if (msg.startsWith('IWLC Value:')) {
+                addFields(['IWLC Value (BDT)', 'IWLC Value (USD Equivalent)'], 'fx_conversion', msg);
+            } else if (msg.startsWith('Total Debited:')) {
+                addFields(['Total Debited (BDT)', 'Total Debited (USD Equivalent)'], 'total_debited', msg);
+            } else {
+                addFields([], 'review_note', msg);
             }
+        });
+        return { issueDetails, flaggedFields };
+    }
+
+    function renderGroupedDetails(record) {
+        const values = record.values || {};
+        const { issueDetails, flaggedFields } = getIssueInfo(record);
+        const flaggedSet = new Set(flaggedFields);
+        const fieldNotes = new Map();
+        const fieldCategories = new Map();
+        issueDetails.forEach(detail => {
+            const cat = detail.category || 'review_note';
+            const msg = detail.message || '';
+            (detail.fields || []).forEach(field => {
+                if (!fieldNotes.has(field)) fieldNotes.set(field, []);
+                if (msg && !fieldNotes.get(field).includes(msg)) fieldNotes.get(field).push(msg);
+                if (fieldCategories.get(field) !== 'total_debited') fieldCategories.set(field, cat);
+            });
+        });
+
+        function renderDetailItem(header, val) {
+            const isFlagged = flaggedSet.has(header);
+            const isError = fieldCategories.get(header) === 'total_debited';
+            const notes = fieldNotes.get(header) || [];
+            const cls = isFlagged
+                ? `detail-item detail-item--flagged${isError ? ' detail-item--error' : ''}`
+                : 'detail-item';
+            const tag = isFlagged
+                ? `<span class="detail-flag">${isError ? 'Mismatch' : 'Issue'}</span>`
+                : '';
+            const titleAttr = isFlagged && notes.length
+                ? ` title="${escapeHtml(notes.join('\n'))}"`
+                : '';
+            return `<div class="${cls}"${titleAttr}><div class="detail-item__head"><span class="detail-label">${escapeHtml(header)}</span>${tag}</div><strong class="detail-value">${escapeHtml(formatCell(header, val))}</strong></div>`;
         }
 
-        const fxValue = adviceType === 'LC Amendment'
-            ? ['LC Value', values['LC Value (USD)'], values['LC Value (BDT)']]
-            : adviceType === 'IWLC Issuance'
-                ? ['IWLC Value', values['IWLC Value (USD)'], values['IWLC Value (BDT)']]
-                : null;
-        const rate = Number(values['Conversion Rate']);
-        if (fxValue && fxValue[1] !== null && fxValue[1] !== undefined && fxValue[2] !== null && fxValue[2] !== undefined && Number.isFinite(rate) && rate > 0) {
-            const usd = Number(fxValue[1]);
-            const bdt = Number(fxValue[2]);
-            const expected = Math.round(usd * rate * 100) / 100;
-            const difference = Math.round((bdt - expected) * 100) / 100;
-            if (Math.abs(difference) > 0.01) {
-                issues.push(`${fxValue[0]}: expected BDT ${formatCurrency(expected)}; document BDT ${formatCurrency(bdt)}; mismatch ${difference >= 0 ? '+' : '-'}${formatCurrency(Math.abs(difference))} BDT.`);
-            }
+        function renderGroupBlock(title, entries) {
+            if (!entries.length) return '';
+            const groupFlagged = entries.filter(([h]) => flaggedSet.has(h));
+            const hasFlag = groupFlagged.length > 0;
+            const hasError = groupFlagged.some(([h]) => fieldCategories.get(h) === 'total_debited');
+            const groupCls = hasFlag
+                ? `detail-group detail-group--flagged${hasError ? ' detail-group--error' : ''}`
+                : 'detail-group';
+            const badgeHtml = hasFlag
+                ? `<span class="detail-group__badge">${hasError ? 'Mismatch in this section' : 'Issue in this section'}</span>`
+                : '';
+            const items = entries.map(([header, val]) => renderDetailItem(header, val)).join('');
+            return `<div class="${groupCls}"><div class="detail-group__head"><div class="detail-group__title">${escapeHtml(title)}</div>${badgeHtml}</div><div class="details-grid">${items}</div></div>`;
         }
-        return { status: issues.length ? 'needs_review' : 'verified', issues };
+
+        const groupDefs = [
+            {
+                title: 'Parties',
+                match: h => ['Bank Name', 'Unit Name', 'Vendor Name'].includes(h),
+            },
+            {
+                title: 'Contract & Dates',
+                match: h => ['Bank Deduction Date', 'LC Number', 'IWLC Number', 'LC Issue Date', 'Conversion Rate', 'No of Amendment', 'New Shipment Date', 'New Expiry Date'].includes(h)
+                    || h.startsWith('LC Value') || h.startsWith('IWLC Value') || h.startsWith('Bill Value') || h.startsWith('Value '),
+            },
+            {
+                title: 'Charges & Totals',
+                match: h => h.includes('Commission') || h.includes('Charge') || h.includes('Fee') || h.startsWith('Total Debited'),
+            },
+        ];
+
+        const assigned = new Set();
+        const groupsHtml = groupDefs.map(group => {
+            const entries = Object.entries(values).filter(([header]) => {
+                if (group.match(header)) {
+                    assigned.add(header);
+                    return true;
+                }
+                return false;
+            });
+            return renderGroupBlock(group.title, entries);
+        }).join('');
+
+        const remaining = Object.entries(values).filter(([header]) => !assigned.has(header));
+        const extraHtml = renderGroupBlock('Other Fields', remaining);
+
+        return groupsHtml + extraHtml;
     }
 
     function renderRecordsTable() {
         if (!recordsTbody) return;
-        const query = (recordSearch ? recordSearch.value : '').trim().toLowerCase();
-        const filtered = adviceRecords.filter(record => {
-            const values = Object.values(record.values || {}).map(value => String(value ?? ''));
-            const searchable = [
-                record.advice_type,
-                record.advice_date,
-                record.reference,
-                record.unit_name,
-                record.vendor_name,
-                ...(record.data_check_details || []),
-                ...values
-            ].join(' ').toLowerCase();
-            return !query || searchable.includes(query);
-        });
+        syncFilterControls();
+        const filtered = getFilteredSortedRecords();
+        renderTotalsStrip(filtered);
 
         if (recordsSummaryCount) {
             recordsSummaryCount.textContent = `Showing ${filtered.length} of ${adviceRecords.length} advice records`;
         }
+
         if (filtered.length === 0) {
-            const message = query ? 'No advice records match your search.' : 'No advice records available yet.';
-            recordsTbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-muted">${message}</td></tr>`;
+            const hasSearchOrFilter = filterType !== 'ALL' || filterCheck !== 'ALL' || filterMonth !== 'ALL' || (recordSearch && recordSearch.value.trim());
+            const emptyHtml = hasSearchOrFilter
+                ? '<div class="empty-state"><div class="empty-state__title">No matching advice records</div><div class="empty-state__desc">Try clearing your search or adjusting the type and check filters.</div></div>'
+                : '<div class="empty-state"><div class="empty-state__title">No advice records available yet</div><div class="empty-state__desc">Drop City Bank advice PDFs into <code>inputs/CITY/</code> &mdash; they will appear here within a few seconds.</div></div>';
+            recordsTbody.innerHTML = `<tr><td colspan="9">${emptyHtml}</td></tr>`;
             return;
         }
 
@@ -141,55 +512,151 @@ document.addEventListener('DOMContentLoaded', () => {
             const detailsId = `advice-details-${index}`;
             const recordKey = getRecordKey(record);
             const expanded = expandedRecordKeys.has(recordKey);
-            const details = Object.entries(record.values || {}).map(([header, value]) =>
-                `<div class="detail-item"><span class="detail-label">${escapeHtml(header)}</span><strong class="detail-value">${escapeHtml(formatCell(header, value))}</strong></div>`
-            ).join('');
+            const isNew = newlyAddedKeys.has(recordKey);
+            const totalBdt = (record.values || {})['Total Debited (BDT)'];
+
             const reviewDetails = record.data_check === 'needs_review'
-                ? `<div class="review-callout"><strong>Review required</strong><ul>${(record.data_check_details || []).map(reason => `<li>${escapeHtml(reason)}</li>`).join('')}</ul></div>`
+                ? `<div class="review-callout"><div class="review-callout__head"><span class="review-callout__badge">Review required</span><span class="review-callout__count">${(record.data_check_details || []).length} issue${(record.data_check_details || []).length === 1 ? '' : 's'}</span></div><ul>${(record.data_check_details || []).map(reason => `<li>${escapeHtml(reason)}</li>`).join('')}</ul></div>`
                 : '';
-            return `<tr class="advice-row">
-                <td><span class="advice-type">${escapeHtml(record.advice_type || '-')}</span></td>
-                <td>${escapeHtml(formatCell('Advice Date', record.advice_date))}</td>
-                <td class="font-mono">${escapeHtml(record.reference || '-')}</td>
-                <td>${escapeHtml(record.unit_name || '-')}</td>
-                <td>${escapeHtml(record.vendor_name || '-')}</td>
-                <td>${renderDataCheck(record)}</td>
-                <td>${renderIssueSummary(record)}</td>
-                <td><button type="button" class="details-toggle ep-btn ep-btn--ghost ep-btn--sm" aria-expanded="${expanded}" aria-controls="${detailsId}" data-details-id="${detailsId}" data-record-key="${escapeHtml(recordKey)}">${expanded ? 'View less' : 'View more'} <span aria-hidden="true">${expanded ? '-' : '+'}</span></button></td>
+
+            const rowClasses = ['advice-row'];
+            if (isNew) rowClasses.push('is-new');
+            if (record.data_check === 'needs_review') rowClasses.push('advice-row--review');
+
+            return `<tr class="${rowClasses.join(' ')}">
+                <td data-label="Advice Type"><span class="advice-type">${escapeHtml(record.advice_type || '-')}</span></td>
+                <td data-label="Advice Date" class="font-mono">${escapeHtml(formatDisplayDate(record.advice_date))}</td>
+                <td data-label="Reference" class="font-mono">${escapeHtml(record.reference || '-')}</td>
+                <td data-label="Unit">${escapeHtml(record.unit_name || '-')}</td>
+                <td data-label="Beneficiary">${escapeHtml(record.vendor_name || '-')}</td>
+                <td data-label="Total Debited" class="num-cell">${escapeHtml(formatCurrency(totalBdt))}</td>
+                <td data-label="Data Check">${renderDataCheck(record)}</td>
+                <td data-label="Issue Found">${renderCompactIssue(record)}</td>
+                <td data-label="Details"><button type="button" class="details-toggle ep-btn ep-btn--ghost ep-btn--sm" aria-expanded="${expanded}" aria-controls="${detailsId}" data-details-id="${detailsId}" data-record-key="${escapeHtml(recordKey)}">${expanded ? 'View less' : 'View more'} <span aria-hidden="true">${expanded ? '-' : '+'}</span></button></td>
             </tr>
             <tr class="details-row" id="${detailsId}"${expanded ? '' : ' hidden'}>
-                <td colspan="8"><div class="record-details">${reviewDetails}<div class="details-grid">${details}</div></div></td>
+                <td colspan="9"><div class="record-details">${reviewDetails}${renderGroupedDetails(record)}</div></td>
             </tr>`;
         }).join('');
     }
 
-    async function loadStats() {
-        try {
-            const response = await fetch('/api/stats');
-            if (!response.ok) throw new Error(`Stats request failed (${response.status})`);
-            const data = await response.json();
-            const pipeline = data.pipeline || {};
+    // -----------------------------------------------------------------
+    // Processing Log Rendering
+    // -----------------------------------------------------------------
+    function renderRegistryTable() {
+        if (!registryTbody) return;
+        const failedCount = registryEntries.filter(e => e.status === 'failed').length;
+        if (logFailedCount) {
+            logFailedCount.textContent = String(failedCount);
+            logFailedCount.hidden = failedCount === 0;
+        }
+        if (tabFailedCount) {
+            tabFailedCount.textContent = `${failedCount} failed`;
+            tabFailedCount.hidden = failedCount === 0;
+        }
 
-            if (kpiTotalRecords) kpiTotalRecords.textContent = data.total_records ?? 0;
-            if (kpiTotalReceived) kpiTotalReceived.textContent = data.total_received ?? '--';
-            if (kpiVerified) kpiVerified.textContent = data.verified_records ?? '--';
-            if (kpiNeedsReview) kpiNeedsReview.textContent = data.records_needing_review ?? '--';
-            if (tabRecordsCount) tabRecordsCount.textContent = data.total_records ?? 0;
-            if (statusLabel) {
-                statusLabel.textContent = pipeline.status === 'error'
-                    ? 'Pipeline Error'
-                    : pipeline.status === 'running'
-                        ? 'Auto-Sync On'
-                        : 'Starting pipeline...';
+        const filtered = registryEntries.filter(entry =>
+            filterLogStatus === 'ALL' || entry.status === filterLogStatus
+        );
+
+        if (registrySummaryCount) {
+            registrySummaryCount.textContent = `Showing ${filtered.length} of ${registryEntries.length} entries`;
+        }
+
+        if (filtered.length === 0) {
+            const msg = registryEntries.length === 0
+                ? 'No documents processed yet. Drop City Bank PDFs into inputs/CITY/.'
+                : 'No log entries match the selected status.';
+            registryTbody.innerHTML = `<tr><td colspan="7" class="text-center py-4 text-muted">${escapeHtml(msg)}</td></tr>`;
+            return;
+        }
+
+        const badges = {
+            success: ['badge-success', 'Success'],
+            duplicate: ['badge-warning', 'Duplicate'],
+            non_advice: ['badge-neutral', 'Non-Advice'],
+            failed: ['badge-danger', 'Failed']
+        };
+
+        registryTbody.innerHTML = filtered.map(item => {
+            const [badgeClass, label] = badges[item.status] || ['badge-neutral', item.status || 'Unknown'];
+            const exactTime = item.timestamp ? item.timestamp.replace('T', ' ').slice(0, 19) : '-';
+            const relTime = formatRelativeTime(item.timestamp) || exactTime;
+
+            let summary = '-';
+            if (item.error) {
+                summary = item.error;
+            } else if ((item.data_check_details || []).length) {
+                summary = item.data_check_details.join(' ');
+            } else if (item.sheet_name || item.reference) {
+                summary = [item.sheet_name, item.reference ? `Ref ${item.reference}` : ''].filter(Boolean).join(' · ');
+            } else if (item.status === 'non_advice') {
+                summary = 'Skipped (not a City Bank trade advice)';
+            } else if (item.status === 'duplicate') {
+                summary = 'Skipped (duplicate transaction)';
             }
+
+            return `<tr>
+                <td><span class="badge ${badgeClass}">${escapeHtml(label)}</span></td>
+                <td>${renderDataCheck(item)}</td>
+                <td class="font-mono">${escapeHtml(item.filename || '-')}</td>
+                <td>${escapeHtml(item.sheet_name || item.document_type || '-')}</td>
+                <td class="font-mono text-muted" title="${escapeHtml(item.fingerprint || '')}">${escapeHtml(item.hash || '-')}</td>
+                <td class="font-mono text-muted" title="${escapeHtml(exactTime)}">${escapeHtml(relTime)}</td>
+                <td class="log-details-cell text-muted">${escapeHtml(summary)}</td>
+            </tr>`;
+        }).join('');
+    }
+
+    // -----------------------------------------------------------------
+    // API Polling & ETag Handling
+    // -----------------------------------------------------------------
+    async function loadStats() {
+        const headers = statsEtag ? { 'If-None-Match': statsEtag } : {};
+        const response = await fetch('/api/stats', { headers });
+        if (response.status === 304) return;
+        if (!response.ok) throw new Error(`Stats request failed (${response.status})`);
+        statsEtag = response.headers.get('ETag');
+        const data = await response.json();
+        const pipeline = data.pipeline || {};
+
+        if (kpiTotalRecords) kpiTotalRecords.textContent = data.total_records ?? 0;
+        if (kpiTotalReceived) kpiTotalReceived.textContent = data.total_received ?? '--';
+        if (kpiVerified) kpiVerified.textContent = data.verified_records ?? '--';
+        if (kpiNeedsReview) kpiNeedsReview.textContent = data.records_needing_review ?? '--';
+        if (tabRecordsCount) tabRecordsCount.textContent = data.total_records ?? 0;
+
+        const reviewCount = Number(data.records_needing_review || 0);
+        const totalCount = Number(data.total_records || 0);
+        if (kpiCardReview) kpiCardReview.classList.toggle('has-issues', reviewCount > 0);
+        if (kpiCardVerified) kpiCardVerified.classList.toggle('all-verified', totalCount > 0 && reviewCount === 0);
+
+        if (btnDownloadExcel) {
+            const exists = Boolean(data.excel_exists);
+            btnDownloadExcel.classList.toggle('is-disabled', !exists);
+            btnDownloadExcel.setAttribute('aria-disabled', String(!exists));
+            btnDownloadExcel.title = exists
+                ? `Download ${data.excel_filename || 'workbook'} to open in Excel`
+                : 'Workbook will be available once the first advice is processed';
+        }
+
+        lastSyncIso = pipeline.last_sync || null;
+
+        if (pipeline.status === 'error') {
+            if (statusLabel) statusLabel.textContent = 'Pipeline Error';
             if (statusIndicator) {
-                statusIndicator.title = pipeline.last_error || 'Monitoring automatic input-folder synchronization';
-                statusIndicator.classList.toggle('pipeline-error', pipeline.status === 'error');
+                statusIndicator.classList.add('pipeline-error');
+                statusIndicator.title = pipeline.last_error || 'Pipeline encountered an error';
             }
-        } catch (error) {
-            console.error('Unable to load pipeline status:', error);
-            if (statusLabel) statusLabel.textContent = 'Dashboard connection error';
-            if (statusIndicator) statusIndicator.classList.add('pipeline-error');
+            showErrorBanner(pipeline.last_error || 'Auto-sync reported an error.');
+        } else {
+            if (statusIndicator) {
+                statusIndicator.classList.remove('pipeline-error');
+                statusIndicator.title = 'Monitoring automatic input-folder synchronization';
+            }
+            dismissedError = null;
+            hideErrorBanner();
+            updateSyncLabel();
         }
     }
 
@@ -197,34 +664,36 @@ document.addEventListener('DOMContentLoaded', () => {
         if (recordsRequestActive) return;
         recordsRequestActive = true;
         try {
-            const response = await fetch('/api/records');
-            if (!response.ok) throw new Error(`Records request failed (${response.status})`);
-            const data = await response.json();
-            if (Array.isArray(data.records)) {
-                adviceRecords = data.records;
-            } else {
-                adviceRecords = Object.entries(data.records_by_sheet || {}).flatMap(([sheet, rows]) =>
-                    rows.map(values => {
-                        const check = validateAdviceValues(sheet, values);
-                        return {
-                            advice_type: sheet,
-                            advice_date: values['Bank Deduction Date'],
-                            reference: values['LC Number'] || values['IWLC Number'],
-                            unit_name: values['Unit Name'],
-                            vendor_name: values['Vendor Name'],
-                            data_check: check.status,
-                            data_check_details: check.issues,
-                            values
-                        };
-                    })
-                );
+            const headers = recordsEtag ? { 'If-None-Match': recordsEtag } : {};
+            const response = await fetch('/api/records', { headers });
+            if (response.status === 304) {
+                if (staleNotice) staleNotice.hidden = true;
+                return;
             }
+            if (!response.ok) throw new Error(`Records request failed (${response.status})`);
+            recordsEtag = response.headers.get('ETag');
+            const data = await response.json();
+            const nextRecords = Array.isArray(data.records) ? data.records : [];
+
+            const nextKeys = new Set(nextRecords.map(getRecordKey));
+            if (initialLoadDone) {
+                newlyAddedKeys = new Set([...nextKeys].filter(k => !seenRecordKeys.has(k)));
+            } else {
+                initialLoadDone = true;
+            }
+            seenRecordKeys = nextKeys;
+            adviceRecords = nextRecords;
+            populateMonthOptions();
             renderRecordsTable();
+            if (staleNotice) staleNotice.hidden = true;
         } catch (error) {
             console.error('Unable to load workbook records:', error);
-            if (recordsTbody) {
-                recordsTbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-danger">Unable to load workbook records.</td></tr>';
+            if (adviceRecords.length > 0) {
+                if (staleNotice) staleNotice.hidden = false;
+            } else if (recordsTbody) {
+                recordsTbody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-danger">Unable to load workbook records.</td></tr>';
             }
+            throw error;
         } finally {
             recordsRequestActive = false;
         }
@@ -237,55 +706,289 @@ document.addEventListener('DOMContentLoaded', () => {
             const response = await fetch('/api/registry');
             if (!response.ok) throw new Error(`Audit request failed (${response.status})`);
             const entries = await response.json();
-            const nextJson = JSON.stringify(entries);
-            if (nextJson === registryJson) return;
-            registryJson = nextJson;
-
-            if (entries.length === 0) {
-                registryTbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-muted">No documents processed yet.</td></tr>';
-                return;
-            }
-
-            const badges = {
-                success: ['badge-success', 'Success'],
-                duplicate: ['badge-warning', 'Duplicate'],
-                non_advice: ['badge-neutral', 'Non-Advice'],
-                failed: ['badge-danger', 'Failed']
-            };
-            registryTbody.innerHTML = entries.map(item => {
-                const [badgeClass, label] = badges[item.status] || ['badge-neutral', item.status || 'Unknown'];
-                const timestamp = item.timestamp ? item.timestamp.replace('T', ' ').slice(0, 19) : '-';
-                const details = item.error || (item.data_check_details || []).join(' ') || item.fingerprint || '-';
-                return `<tr>
-                    <td><span class="badge ${badgeClass}">${escapeHtml(label)}</span></td>
-                    <td>${renderDataCheck(item)}</td>
-                    <td class="font-mono">${escapeHtml(item.filename || '-')}</td>
-                    <td><span class="bank-pill pill-city">CITY</span></td>
-                    <td>${escapeHtml(item.document_type || '-')}</td>
-                    <td class="font-mono text-muted">${escapeHtml(item.hash || '-')}</td>
-                    <td class="font-mono text-muted">${escapeHtml(timestamp)}</td>
-                    <td class="text-muted" style="max-width:240px;word-break:break-word;">${escapeHtml(details)}</td>
-                </tr>`;
-            }).join('');
+            registryEntries = Array.isArray(entries) ? entries : [];
+            renderRegistryTable();
         } catch (error) {
             console.error('Unable to load audit log:', error);
-            registryTbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-danger">${escapeHtml(error.message)}</td></tr>`;
+            registryTbody.innerHTML = `<tr><td colspan="7" class="text-center py-4 text-danger">${escapeHtml(error.message)}</td></tr>`;
         } finally {
             registryRequestActive = false;
         }
     }
 
-    function activateTab(target) {
-        tabButtons.forEach(item => item.classList.toggle('active', item.getAttribute('data-tab') === target));
-        tabPanes.forEach(pane => pane.classList.toggle('active', pane.id === target));
-        if (target === 'tab-registry') loadRegistry();
+    // -----------------------------------------------------------------
+    // Event Listeners
+    // -----------------------------------------------------------------
+    if (btnDownloadExcel) {
+        btnDownloadExcel.addEventListener('click', event => {
+            if (btnDownloadExcel.getAttribute('aria-disabled') === 'true') {
+                event.preventDefault();
+            }
+        });
     }
 
-    tabButtons.forEach(button => {
-        button.addEventListener('click', () => activateTab(button.getAttribute('data-tab')));
+    // -----------------------------------------------------------------
+    // Single & Bulk PDF Upload Panel
+    // -----------------------------------------------------------------
+    function setUploadPanelOpen(isOpen) {
+        if (!uploadPanel || !btnToggleUpload) return;
+        uploadPanel.hidden = !isOpen;
+        btnToggleUpload.setAttribute('aria-expanded', String(isOpen));
+    }
+
+    function showUploadResult(message, isError = false) {
+        if (!uploadResult) return;
+        uploadResult.textContent = message;
+        uploadResult.className = `upload-result ${isError ? 'upload-result--error' : 'upload-result--success'}`;
+        uploadResult.hidden = false;
+    }
+
+    function renderStagedFiles() {
+        if (!stagedFilesWrap || !stagedFilesList || !stagedFilesSummary) return;
+        if (stagedFiles.length === 0) {
+            stagedFilesWrap.hidden = true;
+            stagedFilesList.innerHTML = '';
+            return;
+        }
+        stagedFilesWrap.hidden = false;
+        stagedFilesSummary.textContent = `${stagedFiles.length} PDF file${stagedFiles.length === 1 ? '' : 's'} ready for extraction`;
+        stagedFilesList.innerHTML = stagedFiles.map((file, idx) => `
+            <li class="staged-file-item">
+                <span class="staged-file-item__name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
+                <span class="staged-file-item__meta">
+                    <span class="staged-file-item__size">${escapeHtml(formatBytes(file.size))}</span>
+                    <button type="button" class="staged-file-item__remove" data-remove-idx="${idx}" aria-label="Remove ${escapeHtml(file.name)}">&times;</button>
+                </span>
+            </li>
+        `).join('');
+    }
+
+    function stageFiles(files, replaceAll = false) {
+        const pdfs = Array.from(files || []).filter(f => f.name.toLowerCase().endsWith('.pdf'));
+        if (pdfs.length === 0) {
+            showUploadResult('Please select valid .pdf advice files.', true);
+            return;
+        }
+        if (uploadResult) uploadResult.hidden = true;
+        if (replaceAll) {
+            stagedFiles = [pdfs[0]];
+        } else {
+            pdfs.forEach(file => {
+                if (!stagedFiles.some(existing => existing.name === file.name && existing.size === file.size)) {
+                    stagedFiles.push(file);
+                }
+            });
+        }
+        setUploadPanelOpen(true);
+        renderStagedFiles();
+    }
+
+    if (btnToggleUpload) {
+        btnToggleUpload.addEventListener('click', () => {
+            const isOpen = uploadPanel ? !uploadPanel.hidden : false;
+            setUploadPanelOpen(!isOpen);
+        });
+    }
+    if (btnCloseUpload) {
+        btnCloseUpload.addEventListener('click', () => setUploadPanelOpen(false));
+    }
+    if (btnPickSingle && fileInputSingle) {
+        btnPickSingle.addEventListener('click', () => fileInputSingle.click());
+        fileInputSingle.addEventListener('change', () => {
+            if (fileInputSingle.files && fileInputSingle.files.length) {
+                stageFiles(fileInputSingle.files, true);
+                fileInputSingle.value = '';
+            }
+        });
+    }
+    if (btnPickBulk && fileInputBulk) {
+        btnPickBulk.addEventListener('click', () => fileInputBulk.click());
+        fileInputBulk.addEventListener('change', () => {
+            if (fileInputBulk.files && fileInputBulk.files.length) {
+                stageFiles(fileInputBulk.files, false);
+                fileInputBulk.value = '';
+            }
+        });
+    }
+    if (pdfDropzone && fileInputBulk) {
+        pdfDropzone.addEventListener('click', () => fileInputBulk.click());
+        pdfDropzone.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                fileInputBulk.click();
+            }
+        });
+        pdfDropzone.addEventListener('dragover', event => {
+            event.preventDefault();
+            pdfDropzone.classList.add('dragover');
+        });
+        pdfDropzone.addEventListener('dragleave', () => pdfDropzone.classList.remove('dragover'));
+        pdfDropzone.addEventListener('drop', event => {
+            event.preventDefault();
+            pdfDropzone.classList.remove('dragover');
+            if (event.dataTransfer && event.dataTransfer.files.length) {
+                stageFiles(event.dataTransfer.files, false);
+            }
+        });
+    }
+    if (stagedFilesList) {
+        stagedFilesList.addEventListener('click', event => {
+            const btn = event.target.closest('.staged-file-item__remove');
+            if (!btn) return;
+            const idx = parseInt(btn.dataset.removeIdx, 10);
+            if (!Number.isNaN(idx)) {
+                stagedFiles.splice(idx, 1);
+                renderStagedFiles();
+            }
+        });
+    }
+    if (btnClearStaged) {
+        btnClearStaged.addEventListener('click', () => {
+            stagedFiles = [];
+            renderStagedFiles();
+        });
+    }
+    if (btnSubmitUpload) {
+        btnSubmitUpload.addEventListener('click', async () => {
+            if (stagedFiles.length === 0) return;
+            const formData = new FormData();
+            stagedFiles.forEach(file => formData.append('files', file));
+
+            btnSubmitUpload.disabled = true;
+            const labelEl = btnSubmitUpload.querySelector('span');
+            if (labelEl) labelEl.textContent = 'Extracting & Syncing...';
+
+            try {
+                const response = await fetch('/api/upload', {
+                    method: 'POST',
+                    body: formData,
+                });
+                const data = await response.json();
+                if (!response.ok) {
+                    throw new Error(data.error || `Upload failed (${response.status})`);
+                }
+                const extra = (data.skipped_invalid || []).length
+                    ? ` Skipped non-PDF: ${data.skipped_invalid.join(', ')}.`
+                    : '';
+                showUploadResult((data.message || 'Upload complete.') + extra, false);
+                stagedFiles = [];
+                renderStagedFiles();
+                statsEtag = null;
+                recordsEtag = null;
+                await refreshDashboard();
+            } catch (error) {
+                showUploadResult(error.message || 'Upload failed.', true);
+            } finally {
+                btnSubmitUpload.disabled = false;
+                if (labelEl) labelEl.textContent = 'Upload & Extract to Pipeline';
+            }
+        });
+    }
+
+    if (kpiCardReceived) {
+        kpiCardReceived.addEventListener('click', () => activateTab('tab-registry'));
+    }
+    if (kpiCardExtracted) {
+        kpiCardExtracted.addEventListener('click', () => {
+            filterType = 'ALL';
+            filterCheck = 'ALL';
+            activateTab('tab-records');
+            renderRecordsTable();
+        });
+    }
+    if (kpiCardVerified) {
+        kpiCardVerified.addEventListener('click', () => {
+            filterCheck = filterCheck === 'verified' ? 'ALL' : 'verified';
+            activateTab('tab-records');
+            renderRecordsTable();
+        });
+    }
+    if (kpiCardReview) {
+        kpiCardReview.addEventListener('click', () => {
+            filterCheck = filterCheck === 'needs_review' ? 'ALL' : 'needs_review';
+            activateTab('tab-records');
+            renderRecordsTable();
+        });
+    }
+
+    typeFilterPills.forEach(pill => {
+        pill.addEventListener('click', () => {
+            filterType = pill.dataset.type || 'ALL';
+            renderRecordsTable();
+        });
     });
 
-    if (recordSearch) recordSearch.addEventListener('input', renderRecordsTable);
+    checkFilterPills.forEach(pill => {
+        pill.addEventListener('click', () => {
+            filterCheck = pill.dataset.check || 'ALL';
+            renderRecordsTable();
+        });
+    });
+
+    if (monthFilter) {
+        monthFilter.addEventListener('change', () => {
+            filterMonth = monthFilter.value || 'ALL';
+            renderRecordsTable();
+        });
+    }
+
+    let searchTimeoutId = null;
+    if (recordSearch) {
+        recordSearch.addEventListener('input', () => {
+            if (recordSearchClear) recordSearchClear.hidden = recordSearch.value.trim().length === 0;
+            clearTimeout(searchTimeoutId);
+            searchTimeoutId = setTimeout(renderRecordsTable, 200);
+        });
+    }
+    if (recordSearchClear && recordSearch) {
+        recordSearchClear.addEventListener('click', () => {
+            recordSearch.value = '';
+            clearTimeout(searchTimeoutId);
+            renderRecordsTable();
+            recordSearch.focus();
+        });
+    }
+
+    if (btnResetFilters) {
+        btnResetFilters.addEventListener('click', () => {
+            filterType = 'ALL';
+            filterCheck = 'ALL';
+            filterMonth = 'ALL';
+            if (monthFilter) monthFilter.value = 'ALL';
+            if (recordSearch) recordSearch.value = '';
+            renderRecordsTable();
+        });
+    }
+
+    sortButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+            const field = btn.dataset.sort;
+            if (sortField === field) {
+                sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+            } else {
+                sortField = field;
+                sortDir = field === 'advice_date' || field === 'total_bdt' ? 'desc' : 'asc';
+            }
+            sortButtons.forEach(other => {
+                const isActive = other.dataset.sort === sortField;
+                other.classList.toggle('active', isActive);
+                const ind = other.querySelector('.sort-ind');
+                if (ind) {
+                    ind.innerHTML = isActive ? (sortDir === 'asc' ? '&uarr;' : '&darr;') : '';
+                }
+            });
+            renderRecordsTable();
+        });
+    });
+
+    logStatusPills.forEach(pill => {
+        pill.addEventListener('click', () => {
+            filterLogStatus = pill.dataset.logStatus || 'ALL';
+            logStatusPills.forEach(other => other.classList.toggle('active', other === pill));
+            renderRegistryTable();
+        });
+    });
+
     if (recordsTbody) {
         recordsTbody.addEventListener('click', event => {
             const button = event.target.closest('.details-toggle');
@@ -307,14 +1010,43 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // -----------------------------------------------------------------
+    // Polling Loop with Visibility Pause & Error Backoff
+    // -----------------------------------------------------------------
     async function refreshDashboard() {
-        await Promise.all([loadStats(), loadRecords()]);
-        const activeTab = document.querySelector('.tab-btn.active');
-        if (activeTab && activeTab.getAttribute('data-tab') === 'tab-registry') {
-            await loadRegistry();
+        if (document.hidden) return;
+        try {
+            await Promise.all([loadStats(), loadRecords()]);
+            const activeTab = document.querySelector('.tab-btn.active');
+            if (activeTab && activeTab.getAttribute('data-tab') === 'tab-registry') {
+                await loadRegistry();
+            }
+            pollDelayMs = 3000;
+        } catch (error) {
+            if (statusLabel) statusLabel.textContent = 'Dashboard connection error';
+            if (statusIndicator) statusIndicator.classList.add('pipeline-error');
+            showErrorBanner('Unable to reach the dashboard server. Retrying automatically.');
+            pollDelayMs = Math.min(12000, pollDelayMs * 2);
+        } finally {
+            scheduleNextPoll();
         }
     }
 
+    function scheduleNextPoll() {
+        clearTimeout(pollTimerId);
+        if (!document.hidden) {
+            pollTimerId = setTimeout(refreshDashboard, pollDelayMs);
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            clearTimeout(pollTimerId);
+        } else {
+            pollDelayMs = 3000;
+            refreshDashboard();
+        }
+    });
+
     refreshDashboard();
-    setInterval(refreshDashboard, 3000);
 });
