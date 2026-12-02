@@ -297,6 +297,44 @@ class TestValidationAndExcelSync(unittest.TestCase):
         self.assertTrue(files[0][2].startswith(b"%PDF-1.4"))
         self.assertEqual(files[1][1], "advice_2.pdf")
 
+    def test_validation_catches_extra_charges_dates_bill_exceeds_lc_and_none_total(self) -> None:
+        # 1. Explicit total_debited_bdt=None should fall back to total_debited.amount
+        rec_none = parse_city_advice(SAMPLE_IWLC_TEXT)
+        assert rec_none is not None
+        rec_none["total_debited_bdt"] = None
+        self.assertEqual(analyze_city_record(rec_none)["status"], "verified")
+
+        # 2. Extra unmapped charge line in CHARGE DETAILS is captured and flagged
+        extra_text = SAMPLE_IWLC_TEXT.replace(
+            "Total Debited:1103483349001 BDT 750.00",
+            "VAT on Commission BDT 112.50\nTotal Debited:1103483349001 BDT 862.50",
+        )
+        rec_extra = parse_city_advice(extra_text)
+        assert rec_extra is not None
+        extra_analysis = analyze_city_record(rec_extra)
+        self.assertEqual(extra_analysis["status"], "needs_review")
+        self.assertTrue(any("Unmapped charges detected" in m for m in extra_analysis["issues"]))
+
+        # 3. Bill Value > LC Value and LC Issue Date > Bank Deduction Date
+        rec_acc = parse_city_advice(SAMPLE_ACCEPTANCE_TEXT)
+        assert rec_acc is not None
+        rec_acc["details"]["bill_value"]["USD"] = 5000000.00
+        rec_acc["bill_value_usd"] = 5000000.00
+        rec_acc["details"]["lc_issue_date"] = "2026-10-01"
+        rec_acc["lc_issue_date"] = "2026-10-01"
+        acc_analysis = analyze_city_record(rec_acc)
+        self.assertIn("Bill Value (USD)", acc_analysis["flagged_fields"])
+        self.assertIn("LC Issue Date", acc_analysis["flagged_fields"])
+
+        # 4. New Shipment Date > New Expiry Date on LC Amendment
+        rec_amd = parse_city_advice(SAMPLE_AMENDMENT_TEXT)
+        assert rec_amd is not None
+        rec_amd["details"]["new_shipment_date"] = "2026-11-01"
+        rec_amd["details"]["new_expiry_date"] = "2026-10-25"
+        amd_analysis = analyze_city_record(rec_amd)
+        self.assertIn("New Shipment Date", amd_analysis["flagged_fields"])
+        self.assertIn("New Expiry Date", amd_analysis["flagged_fields"])
+
     def test_process_lock_reentrancy_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             lock_file = Path(tmpdir) / ".pipeline.lock"

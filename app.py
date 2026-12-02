@@ -83,6 +83,7 @@ _pipeline_state: Dict[str, Any] = {
 _cache_lock = threading.Lock()
 _records_cache: Dict[str, Any] = {"key": None, "payload": None, "etag": None}
 _stats_cache: Dict[str, Any] = {"key": None, "payload": None}
+_registry_cache: Dict[str, Any] = {"key": None, "payload": None, "etag": None}
 
 
 def _file_stamp(path: Path) -> Optional[Tuple[int, int]]:
@@ -381,6 +382,12 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         self.send_json(payload, etag=etag)
 
     def handle_api_registry(self) -> None:
+        cache_key = (_file_stamp(REGISTRY_PATH), _file_stamp(OUTPUT_JSON))
+        with _cache_lock:
+            if _registry_cache["key"] == cache_key and _registry_cache["payload"] is not None:
+                self.send_json(_registry_cache["payload"], etag=_registry_cache["etag"])
+                return
+
         entries = []
         records_by_hash = {
             record.get("source_sha256"): record
@@ -410,7 +417,11 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
             item["hash"] = file_hash[:12]
             entries.append(item)
         entries.sort(key=lambda item: item.get("timestamp", ""), reverse=True)
-        self.send_json(entries[:100])
+        payload = entries[:100]
+        etag = f'"{hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]}"'
+        with _cache_lock:
+            _registry_cache.update(key=cache_key, payload=payload, etag=etag)
+        self.send_json(payload, etag=etag)
 
     def handle_api_download(self) -> None:
         if not TARGET_EXCEL.exists():

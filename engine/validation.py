@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 
 from engine.config import CITY_SHEET_HEADERS, CITY_TOTAL_COMPONENTS
+from engine.utils import parse_date
 from parsers.city import classify_city_advice
 
 _TOLERANCE = 0.01
@@ -86,8 +87,53 @@ def analyze_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
         first_charge, second_charge = CITY_TOTAL_COMPONENTS[sheet_name]
         charge_values = _extract_charge_components(record, sheet_name)
         total_data = record.get("total_debited") or {}
-        total = record.get("total_debited_bdt", total_data.get("amount"))
+        total = _first_value(record.get("total_debited_bdt"), total_data.get("amount"))
         total_fields = ["Total Debited (BDT)", "Total Debited (USD Equivalent)"]
+
+        # Check for negative charge or total values
+        for header, value in (
+            (first_charge, charge_values[0]),
+            (second_charge, charge_values[1]),
+            ("Total Debited (BDT)", total),
+        ):
+            if value is not None:
+                try:
+                    if Decimal(str(value)) < 0:
+                        issue_details.append({
+                            "category": "total_debited",
+                            "message": f"{header}: negative amount ({value}) is invalid.",
+                            "fields": [header],
+                        })
+                except (InvalidOperation, TypeError, ValueError):
+                    pass
+
+        # Detect any extra charge lines in record["charges"] not mapped to the two template columns
+        raw_charges = record.get("charges") or []
+        if raw_charges and all(v is not None for v in charge_values):
+            try:
+                mapped_sum = sum(Decimal(str(v)) for v in charge_values)
+                raw_sum = sum(Decimal(str(c.get("amount", 0))) for c in raw_charges)
+                if abs(raw_sum - mapped_sum) > Decimal(str(_TOLERANCE)):
+                    extra_labels = [
+                        str(c.get("description", "Unknown")).strip()
+                        for c in raw_charges
+                        if str(c.get("description", "")).strip().casefold()
+                        not in {
+                            first_charge.replace(" (BDT)", "").casefold(),
+                            second_charge.replace(" (BDT)", "").casefold(),
+                        }
+                    ]
+                    extra_note = f" ({', '.join(extra_labels)})" if extra_labels else ""
+                    issue_details.append({
+                        "category": "total_debited",
+                        "message": (
+                            f"Unmapped charges detected{extra_note}: all listed charges sum to "
+                            f"BDT {raw_sum:,.2f} vs template columns BDT {mapped_sum:,.2f}."
+                        ),
+                        "fields": total_fields,
+                    })
+            except (InvalidOperation, TypeError, ValueError):
+                pass
 
         if total_data.get("source") == "charge_sum":
             issue_details.append({
@@ -144,8 +190,20 @@ def analyze_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
             conversion_values = (iwlc_value.get("USD"), iwlc_value.get("BDT"))
             fx_value_fields = ["IWLC Value (BDT)", "IWLC Value (USD Equivalent)"]
 
-        rate = details.get("conversion_rate")
+        rate = _first_value(details.get("conversion_rate"), record.get("conversion_rate"))
         fx_mismatch_detected = False
+        if rate is not None and not (conversion_values and all(value is not None for value in conversion_values)):
+            try:
+                parsed_rate = Decimal(str(rate))
+                if not parsed_rate.is_finite() or parsed_rate <= 0:
+                    raise ValueError("Rate must be positive.")
+            except (InvalidOperation, TypeError, ValueError):
+                issue_details.append({
+                    "category": "fx_conversion",
+                    "message": "Conversion Rate is invalid or non-positive.",
+                    "fields": ["Conversion Rate"],
+                })
+
         if conversion_values and all(value is not None for value in conversion_values) and rate is not None:
             try:
                 usd_value, bdt_value = (Decimal(str(value)) for value in conversion_values)
@@ -181,6 +239,52 @@ def analyze_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
                     "category": "fx_conversion",
                     "message": "Currency conversion check failed: amount or rate is invalid.",
                     "fields": fx_value_fields + ["Conversion Rate"],
+                })
+
+        # LC Acceptance: Bill Value should not exceed LC Value
+        if sheet_name == "LC Acceptance":
+            lc_usd = _first_value((details.get("lc_value") or {}).get("USD"), record.get("lc_value_usd"))
+            bill_usd = _first_value((details.get("bill_value") or {}).get("USD"), record.get("bill_value_usd"))
+            if lc_usd is not None and bill_usd is not None:
+                try:
+                    lc_dec = Decimal(str(lc_usd))
+                    bill_dec = Decimal(str(bill_usd))
+                    if bill_dec > lc_dec + Decimal(str(_TOLERANCE)):
+                        issue_details.append({
+                            "category": "value_check",
+                            "message": (
+                                f"Bill Value (USD {bill_dec:,.2f}) exceeds LC Value (USD {lc_dec:,.2f})."
+                            ),
+                            "fields": ["Bill Value (USD)"],
+                        })
+                except (InvalidOperation, TypeError, ValueError):
+                    pass
+
+        # Date consistency checks when dates are present
+        bank = record.get("bank") or {}
+        deduction_dt = parse_date(_first_value(record.get("bank_deduction_date"), bank.get("date")))
+        issue_dt = parse_date(_first_value(record.get("lc_issue_date"), details.get("lc_issue_date")))
+        if deduction_dt and issue_dt and issue_dt > deduction_dt:
+            issue_details.append({
+                "category": "date_check",
+                "message": (
+                    f"LC Issue Date ({issue_dt.strftime('%Y-%m-%d')}) is after "
+                    f"Bank Deduction Date ({deduction_dt.strftime('%Y-%m-%d')})."
+                ),
+                "fields": ["LC Issue Date"],
+            })
+
+        if sheet_name == "LC Amendment":
+            ship_dt = parse_date(details.get("new_shipment_date"))
+            exp_dt = parse_date(details.get("new_expiry_date"))
+            if ship_dt and exp_dt and ship_dt > exp_dt:
+                issue_details.append({
+                    "category": "date_check",
+                    "message": (
+                        f"New Shipment Date ({ship_dt.strftime('%Y-%m-%d')}) is after "
+                        f"New Expiry Date ({exp_dt.strftime('%Y-%m-%d')})."
+                    ),
+                    "fields": ["New Shipment Date", "New Expiry Date"],
                 })
 
     if review_note:

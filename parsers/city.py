@@ -253,14 +253,18 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
         charges.append({"description": "Certificate Charge", "currency": "BDT", "amount": val})
         details["certificate_charge"] = val
 
-    # Generic charges fallback if specific charges not matched
-    if not charges and "CHARGE DETAILS" in text:
+    # Capture any additional unmapped fee lines in CHARGE DETAILS so validation can flag them
+    if "CHARGE DETAILS" in text:
+        known_descs = {str(c.get("description", "")).strip().casefold() for c in charges}
         charge_block = text.split("CHARGE DETAILS")[-1].split("Total Debited")[0]
         for cln in charge_block.splitlines():
             cln = cln.strip()
             cm = re.match(r"^(.+?)\s+BDT\s+([\d,]+\.\d{2})$", cln)
             if cm:
-                charges.append({"description": cm.group(1).strip(), "currency": "BDT", "amount": _num(cm.group(2))})
+                desc = cm.group(1).strip()
+                if desc.casefold() not in known_descs:
+                    charges.append({"description": desc, "currency": "BDT", "amount": _num(cm.group(2))})
+                    known_descs.add(desc.casefold())
 
     # 6. Total Debited
     tot_match = re.search(r"Total Debited:?\s*(\d*)\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)

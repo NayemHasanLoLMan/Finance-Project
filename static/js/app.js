@@ -11,6 +11,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     let recordsEtag = null;
     let statsEtag = null;
+    let registryEtag = null;
     let recordsRequestActive = false;
     let registryRequestActive = false;
 
@@ -703,8 +704,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!registryTbody || registryRequestActive) return;
         registryRequestActive = true;
         try {
-            const response = await fetch('/api/registry');
+            const headers = registryEtag ? { 'If-None-Match': registryEtag } : {};
+            const response = await fetch('/api/registry', { headers });
+            if (response.status === 304) return;
             if (!response.ok) throw new Error(`Audit request failed (${response.status})`);
+            registryEtag = response.headers.get('ETag');
             const entries = await response.json();
             registryEntries = Array.isArray(entries) ? entries : [];
             renderRegistryTable();
@@ -875,6 +879,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 renderStagedFiles();
                 statsEtag = null;
                 recordsEtag = null;
+                registryEtag = null;
                 await refreshDashboard();
             } catch (error) {
                 showUploadResult(error.message || 'Upload failed.', true);
