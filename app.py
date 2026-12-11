@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""City Bank auto-sync pipeline with a read-only monitoring dashboard."""
+"""City Bank auto-sync pipeline and trade advice monitoring dashboard."""
 
 import argparse
 import email
@@ -19,23 +19,27 @@ from typing import Any, Dict, List, Optional, Tuple
 import openpyxl
 
 from engine.config import (
+    ADVICE_TYPES,
     BASE_DIR,
     CITY_DOCUMENT_KEYS,
     CITY_SHEET_HEADERS,
     CITY_TOTAL_COMPONENTS,
     CITY_USD_EQUIVALENT_COLUMNS,
     INPUT_DIR,
+    MASTER_SHEET_NAME,
     OUTPUT_JSON,
     POLL_INTERVAL,
     REGISTRY_PATH,
+    STANDARD_CHARGE_NAMES,
     TARGET_EXCEL,
     log,
+    total_debited_formula,
 )
 from engine.dedup import load_registry
 from engine.excel_sync import convert_bdt_to_usd, record_to_sheet_row
 from engine.records import load_records
 from engine.utils import parse_date
-from engine.validation import analyze_city_record, validate_city_record
+from engine.validation import analyze_city_record
 from engine.watcher import scan_and_process
 from parsers.city import classify_city_advice
 
@@ -123,10 +127,10 @@ def _is_city_record(record: Dict[str, Any]) -> bool:
     )
 
 
-def _record_sheet(record: Dict[str, Any]) -> str:
-    sheet_name = record.get("sheet_name")
-    if sheet_name in CITY_SHEET_HEADERS:
-        return sheet_name
+def _record_advice_type(record: Dict[str, Any]) -> Optional[str]:
+    advice_type = record.get("advice_type") or record.get("sheet_name")
+    if advice_type in ADVICE_TYPES:
+        return advice_type
     return classify_city_advice(
         record.get("document_type"),
         record.get("details") or {},
@@ -140,7 +144,7 @@ def _record_key_value(header: str, value: Any) -> str:
     if "Date" in header:
         parsed = parse_date(value)
         return parsed.strftime("%Y-%m-%d") if parsed else str(value).strip()
-    if header.endswith("(USD)") or header.endswith("(BDT)"):
+    if header.endswith("(USD)") or header.endswith("(BDT)") or header in STANDARD_CHARGE_NAMES or header == "Total Debited":
         try:
             return f"{float(value):.2f}"
         except (TypeError, ValueError):
@@ -165,14 +169,11 @@ def _resolve_workbook_formulas(
         for index, header in enumerate(CITY_SHEET_HEADERS[sheet_name], 1)
     }
 
-    total_header = "Total Debited (BDT)"
-    first, second = CITY_TOTAL_COMPONENTS[sheet_name]
-    expected_total_formula = (
-        f"={openpyxl.utils.get_column_letter(columns[first])}{row_index}"
-        f"+{openpyxl.utils.get_column_letter(columns[second])}{row_index}"
-    )
+    total_header = "Total Debited"
+    components = CITY_TOTAL_COMPONENTS[sheet_name]
+    expected_total_formula = total_debited_formula(sheet_name, columns, row_index)
     if row.get(total_header) == expected_total_formula:
-        row[total_header] = sum(float(row.get(header) or 0) for header in (first, second))
+        row[total_header] = round(sum(float(row.get(header) or 0) for header in components), 2)
 
     for header, (bdt_header, rate_header) in CITY_USD_EQUIVALENT_COLUMNS[sheet_name].items():
         bdt_cell = f"{openpyxl.utils.get_column_letter(columns[bdt_header])}{row_index}"
@@ -265,16 +266,16 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
 
         if cached is None:
             records = [record for record in load_records() if _is_city_record(record)]
-            records_by_sheet = {sheet_name: 0 for sheet_name in CITY_SHEET_HEADERS}
+            records_by_sheet = {advice_type: 0 for advice_type in ADVICE_TYPES}
             for record in records:
-                sheet_name = _record_sheet(record)
-                if sheet_name in records_by_sheet:
-                    records_by_sheet[sheet_name] += 1
+                advice_type = _record_advice_type(record)
+                if advice_type in records_by_sheet:
+                    records_by_sheet[advice_type] += 1
             records = [
                 record for record in records
-                if _record_sheet(record) in CITY_SHEET_HEADERS
+                if _record_advice_type(record) in ADVICE_TYPES
             ]
-            checks = [validate_city_record(record) for record in records]
+            checks = [analyze_city_record(record) for record in records]
             registry = load_registry(REGISTRY_PATH)
             received_statuses = {"success", "duplicate", "failed"}
             total_received = sum(
@@ -290,6 +291,11 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
                 "records_needing_review": sum(
                     1 for check in checks if check["status"] == "needs_review"
                 ),
+                "validation_counts": {
+                    "PASS": sum(1 for check in checks if check["validation_result"] == "PASS"),
+                    "FAIL": sum(1 for check in checks if check["validation_result"] == "FAIL"),
+                    "REVIEW": sum(1 for check in checks if check["validation_result"] == "REVIEW"),
+                },
                 "excel_exists": TARGET_EXCEL.exists(),
                 "excel_filename": TARGET_EXCEL.name,
             }
@@ -315,13 +321,13 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         for record in load_records():
             if not _is_city_record(record):
                 continue
-            sheet_name = _record_sheet(record)
-            if sheet_name not in CITY_SHEET_HEADERS:
+            advice_type = _record_advice_type(record)
+            if advice_type not in ADVICE_TYPES:
                 continue
-            records_by_key[(sheet_name, _workbook_record_key(
-                sheet_name,
-                record_to_sheet_row(record, sheet_name),
-            ))] = record
+            records_by_key[_workbook_record_key(
+                MASTER_SHEET_NAME,
+                record_to_sheet_row(record, MASTER_SHEET_NAME),
+            )] = record
 
         if not TARGET_EXCEL.exists():
             payload = {"records": []}
@@ -335,10 +341,8 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         with _pipeline_lock:
             workbook = openpyxl.load_workbook(TARGET_EXCEL, read_only=True, data_only=False)
             try:
-                for sheet_name in CITY_SHEET_HEADERS:
-                    if sheet_name not in workbook.sheetnames:
-                        continue
-                    worksheet = workbook[sheet_name]
+                if MASTER_SHEET_NAME in workbook.sheetnames:
+                    worksheet = workbook[MASTER_SHEET_NAME]
                     rows = worksheet.iter_rows(values_only=True)
                     headers = next(rows, ())
                     headers = [header for header in headers if header is not None]
@@ -349,23 +353,31 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
                             header: value
                             for header, value in zip(headers, values)
                         }
-                        row = _resolve_workbook_formulas(sheet_name, row, row_index)
+                        row = _resolve_workbook_formulas(MASTER_SHEET_NAME, row, row_index)
                         record = records_by_key.get(
-                            (sheet_name, _workbook_record_key(sheet_name, row))
+                            _workbook_record_key(MASTER_SHEET_NAME, row)
                         )
                         check = analyze_city_record(record) if record else {
                             "status": "not_checked",
+                            "validation_result": "",
+                            "calculated_total": None,
+                            "bank_total": None,
+                            "difference": None,
                             "issues": [],
                             "issue_details": [],
                             "flagged_fields": [],
                         }
                         records.append({
-                            "advice_type": sheet_name,
+                            "advice_type": row.get("Advice Type") or "",
                             "advice_date": row.get("Bank Deduction Date"),
-                            "reference": row.get(CITY_DOCUMENT_KEYS[sheet_name][0]),
+                            "reference": row.get("LC Number"),
                             "unit_name": row.get("Unit Name"),
                             "vendor_name": row.get("Vendor Name"),
                             "data_check": check["status"],
+                            "validation_result": check["validation_result"],
+                            "calculated_total_bdt": check["calculated_total"],
+                            "bank_total_bdt": check["bank_total"],
+                            "difference_bdt": check["difference"],
                             "data_check_details": check["issues"],
                             "issue_details": check["issue_details"],
                             "flagged_fields": check["flagged_fields"],
@@ -400,8 +412,9 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
             item = dict(entry)
             record = records_by_hash.get(file_hash)
             if record:
-                check = validate_city_record(record)
+                check = analyze_city_record(record)
                 item["data_check"] = check["status"]
+                item["validation_result"] = check["validation_result"]
                 item["data_check_details"] = check["issues"]
                 details = record.get("details") or {}
                 item["reference"] = (
@@ -486,8 +499,14 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
             if target_dir.resolve() not in dest.parents:
                 skipped_invalid.append(filename)
                 continue
+            if dest.exists() and dest.read_bytes() != payload:
+                stem, suffix = dest.stem, dest.suffix
+                counter = 2
+                while dest.exists() and dest.read_bytes() != payload:
+                    dest = (target_dir / f"{stem}_{counter}{suffix}").resolve()
+                    counter += 1
             dest.write_bytes(payload)
-            saved_files.append(filename)
+            saved_files.append(dest.name)
 
         if not saved_files:
             self.send_json(
@@ -530,14 +549,19 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         )
 
 
+class _ExclusiveHTTPServer(ThreadingHTTPServer):
+    # Prevent Windows SO_REUSEADDR from letting two dashboard processes share port 5000.
+    allow_reuse_address = False
+
+
 def run_server(host: str = "0.0.0.0", port: int = 5000) -> None:
     address = (host, port)
     try:
-        httpd = ThreadingHTTPServer(address, MonitoringDashboardHandler)
+        httpd = _ExclusiveHTTPServer(address, MonitoringDashboardHandler)
     except OSError:
         port += 1
         address = (host, port)
-        httpd = ThreadingHTTPServer(address, MonitoringDashboardHandler)
+        httpd = _ExclusiveHTTPServer(address, MonitoringDashboardHandler)
 
     stop_event = threading.Event()
     sync_thread = threading.Thread(
@@ -555,7 +579,7 @@ def run_server(host: str = "0.0.0.0", port: int = 5000) -> None:
     print(f" Auto-sync     : every {POLL_INTERVAL:g} seconds")
     print(f" Input folder  : {INPUT_DIR / 'CITY'}")
     print(f" Master Excel  : {TARGET_EXCEL}")
-    print(" Dashboard is read-only; add advice PDFs to the input folder.")
+    print(" Upload PDFs from the dashboard or drop them into inputs/CITY/.")
     print("=" * 72 + "\n", flush=True)
 
     try:

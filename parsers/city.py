@@ -1,15 +1,32 @@
 """City Bank Trade Transaction Advice Parser.
 
-Extracts structured LC Acceptance, Amendment, and Issuance records
-from City Bank PLC trade transaction advice documents.
+Extracts structured LC Acceptance, LC Amendment, IWLC Issuance, LC Issuance,
+and Shipping Guarantee records from City Bank PLC trade transaction advices,
+normalizing all charge descriptions to standard charge item names.
 """
 
 import re
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from engine.config import FIELD_ORDER
+from engine.config import (
+    STANDARD_CHARGE_NAMES,
+    normalize_charge_name,
+)
 from engine.utils import _clean_text, _num, _parse_date_flexible
+
+# Ordered (raw_label_regex, canonical_pdf_label, details_key) for known City Bank charges
+_CHARGE_PATTERNS: Tuple[Tuple[re.Pattern, str, str], ...] = (
+    (re.compile(r"Acceptance Commission\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "Acceptance Commission", "acceptance_commission"),
+    (re.compile(r"Commission on Amendment\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "Commission on Amendment", "commission_on_amendment"),
+    (re.compile(r"LC Commission\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "LC Commission", "lc_opening_commission"),
+    (re.compile(r"SWIFT Charge\b[^\n\d]*?\s*(?:BDT\s*)?(\d[\d,]*(?:\.\d+)?)", re.I), "SWIFT Charge", "swift_charge"),
+    (re.compile(r"SHGT Charge\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "SHGT Charge", "shipping_guarantee_charge"),
+    (re.compile(r"LC Application Form\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "LC Application Form", "stationery_charge"),
+    (re.compile(r"IMP Charge\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "IMP Charge", "imp_charge"),
+    (re.compile(r"Stamp Charge(?:\s*\(TSD\))?\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "Stamp Charge (TSD)", "stamp_duty"),
+    (re.compile(r"Contract Registration Fee\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "Contract Registration Fee", "contract_registration_fee"),
+    (re.compile(r"Certificate Charge\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", re.I), "Certificate Charge", "certificate_charge"),
+)
 
 
 def classify_city_advice(
@@ -20,15 +37,33 @@ def classify_city_advice(
     """Classify an advice from its title and extracted field labels, not its filename."""
     doc_type = (document_type or "").upper()
     charge_labels = " ".join(
-        str(charge.get("description", "")).upper() for charge in charges
+        f"{charge.get('description', '')} {charge.get('standard_name', '')}".upper()
+        for charge in charges
     )
 
+    if (
+        ("IWLC" in doc_type and "AMENDMENT" in doc_type)
+        or (
+            (details.get("iwlc_number") or details.get("iwlc_value"))
+            and details.get("no_of_amendment") is not None
+        )
+    ):
+        return "IWLC Amendment"
     if (
         "AMENDMENT" in doc_type
         or details.get("no_of_amendment") is not None
         or "COMMISSION ON AMENDMENT" in charge_labels
+        or "LC AMENDMENT COMMISSION" in charge_labels
     ):
         return "LC Amendment"
+    if (
+        "SHIPPING GUARANTEE" in doc_type
+        or "SHGT" in doc_type
+        or details.get("shipping_guarantee_charge") is not None
+        or "SHGT CHARGE" in charge_labels
+        or "SHIPPING GUARANTEE CHARGE" in charge_labels
+    ):
+        return "Shipping Guarantee"
     if (
         "IWLC" in doc_type
         or details.get("iwlc_value")
@@ -44,6 +79,15 @@ def classify_city_advice(
         )
     ):
         return "LC Acceptance"
+    if (
+        ("LC" in doc_type and ("ISSUANCE" in doc_type or "ISSUE" in doc_type or "OPENING" in doc_type))
+        or details.get("lc_opening_commission") is not None
+        or "LC OPENING COMMISSION" in charge_labels
+        or "LC COMMISSION" in charge_labels
+        or "LC APPLICATION FORM" in charge_labels
+        or "STAMP CHARGE" in charge_labels
+    ):
+        return "LC Issuance"
     return None
 
 
@@ -60,7 +104,7 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
         return None
 
     # Skip account statement reports
-    if "STATEMENT ON DEMAND" in text.upper() or "WITHDRAW" in text.upper() and "DEPOSIT" in text.upper():
+    if "STATEMENT ON DEMAND" in text.upper() or ("WITHDRAW" in text.upper() and "DEPOSIT" in text.upper()):
         return None
 
     text = _clean_text(text)
@@ -77,25 +121,25 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
     advice_date = None
     address_lines: List[str] = []
 
+    _DATE_TOKEN = r"(?:\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4}|\d{1,2}-[A-Za-z]{3}-\d{4})"
+
     for i, ln in enumerate(lines):
         tm = re.search(r"TRANSACTION ADVICE\s*[-–—\ufffd]\s*(.+)", ln, re.IGNORECASE)
         if tm:
             doc_type = tm.group(1).strip()
-            # The line following TRANSACTION ADVICE is Customer / Unit Name
             if i + 1 < len(lines):
                 nxt = lines[i + 1]
-                dm = re.search(r"(\d{2}-\d{2}-\d{4})$", nxt)
+                dm = re.search(rf"({_DATE_TOKEN})$", nxt)
                 if dm:
                     customer = nxt[:dm.start()].strip()
                     advice_date = _parse_city_date(dm.group(1))
                 else:
                     customer = nxt.strip()
 
-            # Find deduction/advice date in subsequent lines before BENEFICIARY
             for sub_ln in lines[i + 1:]:
                 if "BENEFICIARY" in sub_ln.upper():
                     break
-                dm = re.search(r"\b(\d{2}-\d{2}-\d{4})\b", sub_ln)
+                dm = re.search(rf"\b({_DATE_TOKEN})\b", sub_ln)
                 if dm and not advice_date:
                     advice_date = _parse_city_date(dm.group(1))
                 elif not dm and sub_ln != customer and "ADDRESS" not in sub_ln.upper():
@@ -105,9 +149,8 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
     if not doc_type:
         return None
 
-    # Fallback for advice date
     if not advice_date:
-        dm = re.search(r"\b(\d{2}-\d{2}-\d{4})\b", text)
+        dm = re.search(rf"\b({_DATE_TOKEN})\b", text)
         if dm:
             advice_date = _parse_city_date(dm.group(1))
 
@@ -126,145 +169,127 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
     # 4. LC / Contract Identification & Values
     details: Dict[str, Any] = {}
 
-    # LC Number or IWLC Number
-    lm = re.search(r"(?:LC Number|IWLC Number)\s*\n?\s*(\S+)", text, re.IGNORECASE)
+    lm = re.search(r"(?:LC Number|IWLC Number)\s*:?\s*\n?\s*([A-Z0-9][A-Z0-9/-]*)", text, re.IGNORECASE)
     lc_number = lm.group(1).strip() if lm else None
     if lc_number:
         if "IWLC" in text.upper():
             details["iwlc_number"] = lc_number
         details["lc_number"] = lc_number
 
-    # LC Issue Date
-    idm = re.search(r"LC Issue Date\s*\n?\s*(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})", text, re.IGNORECASE)
+    idm = re.search(rf"LC Issue Date\s*:?\s*\n?\s*({_DATE_TOKEN})", text, re.IGNORECASE)
     if idm:
         details["lc_issue_date"] = _parse_city_date(idm.group(1))
 
-    # LC Value (USD and BDT)
-    lvm_usd = re.search(r"(?:LC Value|IWLC Value)\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+    lvm_usd = re.search(r"(?:LC Value|IWLC Value)\s*:?\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
     if lvm_usd:
         details.setdefault("lc_value", {})["USD"] = _num(lvm_usd.group(1))
         if "IWLC" in text.upper():
             details.setdefault("iwlc_value", {})["USD"] = _num(lvm_usd.group(1))
 
-    lvm_bdt = re.search(r"(?:LC Value|IWLC Value)\s*\n?\s*BDT\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+    lvm_bdt = re.search(
+        r"(?:LC Value|IWLC Value)\s*:?\s*(?:USD\s*[\d,]+\.?\d*\s*/\s*)?\n?\s*BDT\s*([\d,]+\.?\d*)",
+        text,
+        re.IGNORECASE,
+    )
     if lvm_bdt:
         details.setdefault("lc_value", {})["BDT"] = _num(lvm_bdt.group(1))
         if "IWLC" in text.upper():
             details.setdefault("iwlc_value", {})["BDT"] = _num(lvm_bdt.group(1))
 
-    # Conversion Rate
-    crm = re.search(r"Conversion Rate\s*\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+    crm = re.search(r"Conversion Rate\s*:?\s*\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
     if crm:
         details["conversion_rate"] = _num(crm.group(1))
 
-    # Tenor
-    tnm = re.search(r"Tenor\s*\n?\s*(\d+)", text, re.IGNORECASE)
+    tnm = re.search(r"Tenor\s*:?\s*\n?\s*(\d+)", text, re.IGNORECASE)
     if tnm:
         details["tenor"] = int(tnm.group(1))
 
-    # Bill Maturity Date
-    bmm = re.search(r"Bill Maturity Date\s*\n?\s*(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})", text, re.IGNORECASE)
+    bmm = re.search(rf"Bill Maturity Date\s*:?\s*\n?\s*({_DATE_TOKEN})", text, re.IGNORECASE)
     if bmm:
         details["bill_maturity_date"] = _parse_city_date(bmm.group(1))
 
-    # Bill ID
-    bidm = re.search(r"Bill ID\s*\n?\s*(\S+)", text, re.IGNORECASE)
+    bidm = re.search(r"Bill ID\s*:?\s*\n?\s*([A-Z0-9][A-Z0-9/-]*)", text, re.IGNORECASE)
     if bidm:
         details["bill_id"] = bidm.group(1).strip()
 
-    # Bill Value (USD)
-    bvm = re.search(r"Bill Value\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+    bvm = re.search(r"Bill Value\s*:?\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
     if not bvm:
-        bvm = re.search(r"Accpt Booked for\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+        bvm = re.search(r"Accpt Booked for\s*:?\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
     if bvm:
         details.setdefault("bill_value", {})["USD"] = _num(bvm.group(1))
 
-    # Accpt Booked for
-    abm = re.search(r"Accpt Booked for\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+    abm = re.search(r"Accpt Booked for\s*:?\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
     if abm:
         details.setdefault("accpt_booked_for", {})["USD"] = _num(abm.group(1))
 
-    # Amendments
-    no_amd = re.search(r"No of Amendment\s*\n?\s*(\d+)", text, re.IGNORECASE)
+    no_amd = re.search(r"No of Amendment\s*:?\s*\n?\s*(\d+)", text, re.IGNORECASE)
     if no_amd:
         details["no_of_amendment"] = int(no_amd.group(1))
 
-    val_inc = re.search(r"Value Increase\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+    val_inc = re.search(r"Value Increase\s*:?\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
     if val_inc:
         details.setdefault("value_increase", {})["USD"] = _num(val_inc.group(1))
 
-    val_dec = re.search(r"Value Decrease\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
+    val_dec = re.search(r"Value Decrease\s*:?\s*\n?\s*USD\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
     if val_dec:
         details.setdefault("value_decrease", {})["USD"] = _num(val_dec.group(1))
 
-    new_shp = re.search(r"New Shipment Date\s*\n?\s*(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})", text, re.IGNORECASE)
+    new_shp = re.search(rf"New Shipment Date\s*:?\s*\n?\s*({_DATE_TOKEN})", text, re.IGNORECASE)
     if new_shp:
         details["new_shipment_date"] = _parse_city_date(new_shp.group(1))
 
-    new_exp = re.search(r"New Expiry Date\s*\n?\s*(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})", text, re.IGNORECASE)
+    new_exp = re.search(rf"New Expiry Date\s*:?\s*\n?\s*({_DATE_TOKEN})", text, re.IGNORECASE)
     if new_exp:
         details["new_expiry_date"] = _parse_city_date(new_exp.group(1))
 
-    # 5. Charges Section
+    # 5. Charges Section (extract all known and unknown BDT lines + normalize names)
     charges: List[Dict[str, Any]] = []
+    seen_standard: set = set()
 
-    # Acceptance Commission
-    ac_match = re.search(r"Acceptance Commission\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
-    if ac_match:
-        comm_val = _num(ac_match.group(1))
-        charges.append({"description": "Acceptance Commission", "currency": "BDT", "amount": comm_val})
-        details["acceptance_commission"] = comm_val
+    for pattern, default_label, detail_key in _CHARGE_PATTERNS:
+        m = pattern.search(text)
+        if not m:
+            continue
+        desc = default_label
+        if default_label == "SWIFT Charge":
+            upper_text = text.upper()
+            if "SWIFT CHARGE LC AMENDMENT" in upper_text:
+                desc = "SWIFT Charge LC Amendment"
+            elif "SWIFT CHARGE IMPORT BILLS" in upper_text:
+                desc = "SWIFT Charge Import Bills"
+            elif "SWIFT CHARGE LC" in upper_text:
+                desc = "SWIFT Charge LC"
+        val = _num(m.group(1))
+        std_name = normalize_charge_name(desc)
+        charges.append({
+            "description": desc,
+            "standard_name": std_name,
+            "currency": "BDT",
+            "amount": val,
+        })
+        details[detail_key] = val
+        seen_standard.add(std_name.casefold())
 
-    # SWIFT Charge Import Bills / LC Amendment.
-    # The label suffix may not contain digits, so a same-line amount such as
-    # "SWIFT Charge Import Bills BDT 300.00" is captured in full.
-    sw_match = re.search(
-        r"SWIFT Charge\b[^\n\d]*?\s*(?:BDT\s*)?(\d[\d,]*(?:\.\d+)?)",
-        text,
-        re.IGNORECASE,
-    )
-    if sw_match:
-        # Determine specific description
-        desc = "SWIFT Charge Import Bills"
-        if "SWIFT Charge LC Amendment" in text:
-            desc = "SWIFT Charge LC Amendment"
-        swift_val = _num(sw_match.group(1))
-        charges.append({"description": desc, "currency": "BDT", "amount": swift_val})
-        details["swift_charge"] = swift_val
-
-    # Commission on Amendment
-    amd_comm = re.search(r"Commission on Amendment\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
-    if amd_comm:
-        val = _num(amd_comm.group(1))
-        charges.append({"description": "Commission on Amendment", "currency": "BDT", "amount": val})
-        details["commission_on_amendment"] = val
-
-    # Contract Registration Fee
-    crf_match = re.search(r"Contract Registration Fee\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
-    if crf_match:
-        val = _num(crf_match.group(1))
-        charges.append({"description": "Contract Registration Fee", "currency": "BDT", "amount": val})
-        details["contract_registration_fee"] = val
-
-    # Certificate Charge
-    cert_match = re.search(r"Certificate Charge\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
-    if cert_match:
-        val = _num(cert_match.group(1))
-        charges.append({"description": "Certificate Charge", "currency": "BDT", "amount": val})
-        details["certificate_charge"] = val
-
-    # Capture any additional unmapped fee lines in CHARGE DETAILS so validation can flag them
-    if "CHARGE DETAILS" in text:
+    # Capture any additional unmapped fee lines in CHARGE DETAILS
+    cd_split = re.split(r"CHARGE DETAILS", text, flags=re.IGNORECASE)
+    if len(cd_split) > 1:
         known_descs = {str(c.get("description", "")).strip().casefold() for c in charges}
-        charge_block = text.split("CHARGE DETAILS")[-1].split("Total Debited")[0]
+        charge_block = re.split(r"Total Debited", cd_split[-1], flags=re.IGNORECASE)[0]
         for cln in charge_block.splitlines():
             cln = cln.strip()
-            cm = re.match(r"^(.+?)\s+BDT\s+([\d,]+\.\d{2})$", cln)
+            cm = re.match(r"^(.+?)\s*:?\s+BDT\s+([\d,]+(?:\.\d+)?)$", cln, re.IGNORECASE)
             if cm:
                 desc = cm.group(1).strip()
-                if desc.casefold() not in known_descs:
-                    charges.append({"description": desc, "currency": "BDT", "amount": _num(cm.group(2))})
+                std_name = normalize_charge_name(desc)
+                if desc.casefold() not in known_descs and std_name.casefold() not in seen_standard:
+                    charges.append({
+                        "description": desc,
+                        "standard_name": std_name,
+                        "currency": "BDT",
+                        "amount": _num(cm.group(2)),
+                    })
                     known_descs.add(desc.casefold())
+                    seen_standard.add(std_name.casefold())
 
     # 6. Total Debited
     tot_match = re.search(r"Total Debited:?\s*(\d*)\s*(?:\n?\s*BDT\s*)?\n?\s*([\d,]+\.?\d*)", text, re.IGNORECASE)
@@ -276,7 +301,6 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
             "source": "advice",
         }
     else:
-        # Sum from charges if total line missing
         sum_amt = round(sum(c["amount"] for c in charges), 2) if charges else 0.0
         total_debited = {
             "account": "", "currency": "BDT", "amount": sum_amt,
@@ -287,11 +311,19 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
     if sheet_name is None:
         return None
 
-    # Direct convenience fields used by the City Bank summary sheets
+    # Populate standardized_charges map across all 10 standard charges, defaulting unavailable charges to 0.0
+    standardized_charges: Dict[str, float] = {
+        name: 0.0
+        for name in STANDARD_CHARGE_NAMES
+    }
+    for ch in charges:
+        std = ch.get("standard_name") or normalize_charge_name(ch.get("description", ""))
+        if std:
+            standardized_charges[std] = round(standardized_charges.get(std, 0.0) + float(ch["amount"]), 2)
+    details["standardized_charges"] = standardized_charges
+
     lc_val_usd = (details.get("lc_value") or {}).get("USD")
     bill_val_usd = (details.get("bill_value") or {}).get("USD")
-    comm_bdt = details.get("acceptance_commission")
-    swift_bdt = details.get("swift_charge")
 
     doc: Dict[str, Any] = {
         "document_type": doc_type,
@@ -313,8 +345,8 @@ def parse_city_advice(text: str) -> Optional[Dict[str, Any]]:
         "lc_value_usd": lc_val_usd,
         "conversion_rate": details.get("conversion_rate"),
         "bill_value_usd": bill_val_usd,
-        "acceptance_commission_bdt": comm_bdt,
-        "swift_charge_bdt": swift_bdt,
+        "acceptance_commission_bdt": standardized_charges.get("Acceptance commission"),
+        "swift_charge_bdt": standardized_charges.get("SWIFT Charge"),
         "total_debited_bdt": total_debited.get("amount"),
     }
 

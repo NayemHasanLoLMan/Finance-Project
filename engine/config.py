@@ -1,12 +1,12 @@
 """Configuration and constants for the City Bank advice pipeline."""
 
-import logging
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Dict, List, Tuple
 
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 # 1. Base paths
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -52,180 +52,194 @@ BANK_DISPLAY_NAMES = {
     "CITY": "City Bank PLC.",
 }
 
-# Single Master Excel Target Sheet & Headers
-SHEET_NAME = "LC Acceptance"
+# Supported City Bank trade advice types (recorded in the Advice Type column)
+ADVICE_TYPES: Tuple[str, ...] = (
+    "LC Acceptance",
+    "LC Amendment",
+    "IWLC Issuance",
+    "IWLC Amendment",
+    "LC Issuance",
+    "Shipping Guarantee",
+)
 
-CITY_ACCEPTANCE_COLUMNS = [
-    ("A", "Bank Name", 21.0),
-    ("B", "Bank Deduction Date", 20.0),
-    ("C", "Unit Name", 29.0),
-    ("D", "Vendor Name", 49.0),
-    ("E", "LC Number", 20.0),
-    ("F", "LC Issue Date", 19.0),
-    ("G", "LC Value (USD)", 26.0),
-    ("H", "Conversion Rate", 20.0),
-    ("I", "Bill Value (USD)", 20.0),
-    ("J", "Acceptance Commission (BDT)", 22.0),
-    ("K", "SWIFT Charge Import Bills (BDT)", 24.0),
-    ("L", "Total Debited (BDT)", 20.0),
-    ("M", "Acceptance Commission (USD Equivalent)", 33.0),
-    ("N", "SWIFT Charge Import Bills (USD Equivalent)", 35.0),
-    ("O", "Total Debited (USD Equivalent)", 29.0),
-]
+# Standard Charge Item Normalization (PDF charge label -> Standard charge item name)
+STANDARD_CHARGE_NAMES: Tuple[str, ...] = (
+    "LC opening commission",
+    "LC amendment commission",
+    "Acceptance commission",
+    "SWIFT Charge",
+    "Shipping guarantee charge",
+    "Stationery charge",
+    "IMP charge",
+    "Stamp duty",
+    "Contract registration fee",
+    "Certificate charge",
+)
 
-CITY_ACCEPTANCE_HEADERS = [col[1] for col in CITY_ACCEPTANCE_COLUMNS]
-
-CITY_AMENDMENT_COLUMNS = [
-    ("A", "Bank Name", 21.0),
-    ("B", "Bank Deduction Date", 20.0),
-    ("C", "Unit Name", 29.0),
-    ("D", "Vendor Name", 49.0),
-    ("E", "LC Number", 20.0),
-    ("F", "LC Issue Date", 19.0),
-    ("G", "LC Value (USD)", 26.0),
-    ("H", "Conversion Rate", 20.0),
-    ("I", "LC Value (BDT)", 24.0),
-    ("J", "No of Amendment", 18.0),
-    ("K", "Value Increase (USD)", 22.0),
-    ("L", "Value Decrease (USD)", 22.0),
-    ("M", "New Shipment Date", 20.0),
-    ("N", "New Expiry Date", 20.0),
-    ("O", "Commission on Amendment (BDT)", 28.0),
-    ("P", "SWIFT Charge LC Amendment (BDT)", 28.0),
-    ("Q", "Total Debited (BDT)", 20.0),
-    ("R", "LC Value (USD Equivalent)", 29.0),
-    ("S", "Commission on Amendment (USD Equivalent)", 38.0),
-    ("T", "SWIFT Charge LC Amendment (USD Equivalent)", 38.0),
-    ("U", "Total Debited (USD Equivalent)", 29.0),
-]
-
-IWLC_ISSUANCE_COLUMNS = [
-    ("A", "Bank Name", 21.0),
-    ("B", "Bank Deduction Date", 20.0),
-    ("C", "Unit Name", 29.0),
-    ("D", "Vendor Name", 49.0),
-    ("E", "IWLC Number", 20.0),
-    ("F", "Conversion Rate", 20.0),
-    ("G", "IWLC Value (USD)", 26.0),
-    ("H", "IWLC Value (BDT)", 24.0),
-    ("I", "Contract Registration Fee (BDT)", 29.0),
-    ("J", "Certificate Charge (BDT)", 24.0),
-    ("K", "Total Debited (BDT)", 20.0),
-    ("L", "IWLC Value (USD Equivalent)", 30.0),
-    ("M", "Contract Registration Fee (USD Equivalent)", 38.0),
-    ("N", "Certificate Charge (USD Equivalent)", 34.0),
-    ("O", "Total Debited (USD Equivalent)", 29.0),
-]
-
-CITY_SHEET_COLUMNS = {
-    SHEET_NAME: CITY_ACCEPTANCE_COLUMNS,
-    "LC Amendment": CITY_AMENDMENT_COLUMNS,
-    "IWLC Issuance": IWLC_ISSUANCE_COLUMNS,
+CHARGE_NAME_NORMALIZATION: Dict[str, str] = {
+    "lc commission": "LC opening commission",
+    "lc opening commission": "LC opening commission",
+    "commission on amendment": "LC amendment commission",
+    "lc amendment commission": "LC amendment commission",
+    "acceptance commission": "Acceptance commission",
+    "swift charge lc amendment": "SWIFT Charge",
+    "swift charge import bills": "SWIFT Charge",
+    "swift charge lc": "SWIFT Charge",
+    "swift charge": "SWIFT Charge",
+    "shgt charge": "Shipping guarantee charge",
+    "shipping guarantee charge": "Shipping guarantee charge",
+    "lc application form": "Stationery charge",
+    "stationery charge": "Stationery charge",
+    "imp charge": "IMP charge",
+    "stamp charge (tsd)": "Stamp duty",
+    "stamp charge": "Stamp duty",
+    "stamp duty": "Stamp duty",
+    "contract registration fee": "Contract registration fee",
+    "certificate charge": "Certificate charge",
 }
-CITY_USD_EQUIVALENT_COLUMNS = {
-    SHEET_NAME: {
-        "Acceptance Commission (USD Equivalent)": (
-            "Acceptance Commission (BDT)", "Conversion Rate",
-        ),
-        "SWIFT Charge Import Bills (USD Equivalent)": (
-            "SWIFT Charge Import Bills (BDT)", "Conversion Rate",
-        ),
-        "Total Debited (USD Equivalent)": (
-            "Total Debited (BDT)", "Conversion Rate",
-        ),
-    },
-    "LC Amendment": {
-        "LC Value (USD Equivalent)": ("LC Value (BDT)", "Conversion Rate"),
-        "Commission on Amendment (USD Equivalent)": (
-            "Commission on Amendment (BDT)", "Conversion Rate",
-        ),
-        "SWIFT Charge LC Amendment (USD Equivalent)": (
-            "SWIFT Charge LC Amendment (BDT)", "Conversion Rate",
-        ),
-        "Total Debited (USD Equivalent)": (
-            "Total Debited (BDT)", "Conversion Rate",
-        ),
-    },
-    "IWLC Issuance": {
-        "IWLC Value (USD Equivalent)": ("IWLC Value (BDT)", "Conversion Rate"),
-        "Contract Registration Fee (USD Equivalent)": (
-            "Contract Registration Fee (BDT)", "Conversion Rate",
-        ),
-        "Certificate Charge (USD Equivalent)": (
-            "Certificate Charge (BDT)", "Conversion Rate",
-        ),
-        "Total Debited (USD Equivalent)": (
-            "Total Debited (BDT)", "Conversion Rate",
-        ),
+
+
+def normalize_charge_name(raw_name: str) -> str:
+    """Map a PDF charge label to its canonical standard charge item name."""
+    cleaned = " ".join(str(raw_name or "").strip().split())
+    if not cleaned:
+        return ""
+    return CHARGE_NAME_NORMALIZATION.get(cleaned.casefold(), cleaned)
+
+
+# Single Consolidated Master Excel Sheet
+MASTER_SHEET_NAME = "Trade Advices"
+SHEET_NAME = MASTER_SHEET_NAME
+
+STANDARD_CHARGE_COLUMNS: Tuple[Tuple[str, float], ...] = (
+    ("LC opening commission", 24.0),
+    ("LC amendment commission", 26.0),
+    ("Acceptance commission", 24.0),
+    ("SWIFT Charge", 18.0),
+    ("Shipping guarantee charge", 26.0),
+    ("Stationery charge", 20.0),
+    ("IMP charge", 16.0),
+    ("Stamp duty", 16.0),
+    ("Contract registration fee", 25.0),
+    ("Certificate charge", 20.0),
+)
+
+_MASTER_COLUMN_DEFS: List[Tuple[str, float]] = [
+    ("Advice Type", 20.0),
+    ("Bank Name", 21.0),
+    ("Bank Deduction Date", 20.0),
+    ("Unit Name", 29.0),
+    ("Vendor Name", 44.0),
+    ("LC Number", 20.0),
+    ("LC Issue Date", 18.0),
+    ("LC Value (USD)", 22.0),
+    ("Conversion Rate", 18.0),
+    ("LC Value (BDT)", 22.0),
+    ("Bill Value (USD)", 20.0),
+    ("No of Amendment", 18.0),
+    ("Value Increase (USD)", 22.0),
+    ("Value Decrease (USD)", 22.0),
+    ("New Shipment Date", 19.0),
+    ("New Expiry Date", 19.0),
+    *STANDARD_CHARGE_COLUMNS,
+    ("Total Debited", 18.0),
+    ("Total Debited (USD Equivalent)", 29.0),
+]
+
+MASTER_SHEET_COLUMNS: List[Tuple[str, str, float]] = [
+    (get_column_letter(idx), header, width)
+    for idx, (header, width) in enumerate(_MASTER_COLUMN_DEFS, start=1)
+]
+
+CITY_SHEET_COLUMNS: Dict[str, List[Tuple[str, str, float]]] = {
+    MASTER_SHEET_NAME: MASTER_SHEET_COLUMNS,
+}
+
+CITY_USD_EQUIVALENT_COLUMNS: Dict[str, Dict[str, Tuple[str, str]]] = {
+    MASTER_SHEET_NAME: {
+        "Total Debited (USD Equivalent)": ("Total Debited", "Conversion Rate"),
     },
 }
-CITY_SHEET_HEADERS = {
+
+CITY_SHEET_HEADERS: Dict[str, List[str]] = {
     sheet: [column[1] for column in columns]
     for sheet, columns in CITY_SHEET_COLUMNS.items()
 }
-CITY_LEGACY_SHEET_HEADERS = {
+
+CITY_LEGACY_SHEET_HEADERS: Dict[str, List[str]] = {
     sheet: [
         column[1] for column in columns
         if column[1] not in CITY_USD_EQUIVALENT_COLUMNS[sheet]
     ]
     for sheet, columns in CITY_SHEET_COLUMNS.items()
 }
-CITY_DOCUMENT_KEYS = {
-    SHEET_NAME: ("LC Number", "Bank Deduction Date", "Bill Value (USD)"),
-    "LC Amendment": (
-        "LC Number", "Bank Deduction Date", "No of Amendment",
-        "Value Increase (USD)", "Value Decrease (USD)",
+
+CITY_DOCUMENT_KEYS: Dict[str, Tuple[str, ...]] = {
+    MASTER_SHEET_NAME: (
+        "Advice Type",
+        "LC Number",
+        "Bank Deduction Date",
+        "Bill Value (USD)",
+        "No of Amendment",
+        "Value Increase (USD)",
+        "Value Decrease (USD)",
     ),
-    "IWLC Issuance": ("IWLC Number", "Bank Deduction Date", "IWLC Value (USD)"),
-}
-CITY_TOTAL_COMPONENTS = {
-    SHEET_NAME: ("Acceptance Commission (BDT)", "SWIFT Charge Import Bills (BDT)"),
-    "LC Amendment": ("Commission on Amendment (BDT)", "SWIFT Charge LC Amendment (BDT)"),
-    "IWLC Issuance": ("Contract Registration Fee (BDT)", "Certificate Charge (BDT)"),
 }
 
-# Canonical column letter for every header of every City sheet.
+CITY_TOTAL_COMPONENTS: Dict[str, Tuple[str, ...]] = {
+    MASTER_SHEET_NAME: STANDARD_CHARGE_NAMES,
+}
+
+# Canonical column letter for every header of the master sheet.
 CITY_SHEET_COLUMN_LETTERS: Dict[str, Dict[str, str]] = {
     sheet: {header: letter for letter, header, _width in columns}
     for sheet, columns in CITY_SHEET_COLUMNS.items()
 }
 
+LEGACY_HEADER_RENAMES: Dict[str, str] = {
+    f"{name} (BDT)": name for name in STANDARD_CHARGE_NAMES
+}
+LEGACY_HEADER_RENAMES["Total Debited (BDT)"] = "Total Debited"
+
+
+def total_debited_formula(sheet_name: str, columns: Dict[str, int], row_index: int) -> str:
+    """Build the Excel SUM formula for Total Debited across all 10 standard charge columns."""
+    indices = [columns[header] for header in CITY_TOTAL_COMPONENTS[sheet_name]]
+    if len(indices) > 1 and indices == list(range(indices[0], indices[-1] + 1)):
+        return f"=SUM({get_column_letter(indices[0])}{row_index}:{get_column_letter(indices[-1])}{row_index})"
+    refs = [f"{get_column_letter(idx)}{row_index}" for idx in indices]
+    return "=" + "+".join(refs)
+
 
 def _validate_sheet_templates() -> None:
-    """Fail fast if the sheet templates and USD-equivalent maps drift apart."""
+    """Fail fast if the sheet template and formula mappings drift apart."""
     for sheet, columns in CITY_SHEET_COLUMNS.items():
         headers = [header for _, header, _ in columns]
         letters = [letter for letter, _, _ in columns]
-        expected_letters = [
-            chr(ord("A") + index) if index < 26 else "A" + chr(ord("A") + index - 26)
-            for index in range(len(headers))
-        ]
+        expected_letters = [get_column_letter(i) for i in range(1, len(headers) + 1)]
         if letters != expected_letters:
             raise ValueError(f"Column letters of '{sheet}' do not match its order.")
 
         usd_map = CITY_USD_EQUIVALENT_COLUMNS[sheet]
         for usd_header, (bdt_header, rate_header) in usd_map.items():
-            for required in (bdt_header, rate_header):
+            for required in (bdt_header, rate_header, usd_header):
                 if required not in headers:
                     raise ValueError(
-                        f"'{sheet}': USD column '{usd_header}' references missing "
-                        f"source column '{required}'."
+                        f"'{sheet}': USD column '{usd_header}' references missing column '{required}'."
                     )
-            if usd_header not in headers:
-                raise ValueError(f"'{sheet}': USD column '{usd_header}' is not a template header.")
 
-        bdt_headers = {h for h in headers if h.endswith("(BDT)")}
-        converted = {pair[0] for pair in usd_map.values()}
-        if bdt_headers != converted:
+        if usd_map != {"Total Debited (USD Equivalent)": ("Total Debited", "Conversion Rate")}:
             raise ValueError(
-                f"'{sheet}': BDT columns without a USD equivalent mapping: "
-                f"{sorted(bdt_headers ^ converted)}."
+                f"'{sheet}': expected only Total Debited (USD Equivalent) conversion, got {usd_map}."
             )
 
-        keys = CITY_DOCUMENT_KEYS[sheet]
-        for key in keys:
+        for key in CITY_DOCUMENT_KEYS[sheet]:
             if key not in headers:
                 raise ValueError(f"'{sheet}': document key '{key}' is not a template header.")
+
+        for component in CITY_TOTAL_COMPONENTS[sheet]:
+            if component not in headers:
+                raise ValueError(f"'{sheet}': total component '{component}' is not a template header.")
 
 
 _validate_sheet_templates()

@@ -1,4 +1,5 @@
 # Dependencies for the City Bank trade advice pipeline
-pymupdf>=1.24.0
+# Either pdfplumber or pymupdf can be used for PDF text extraction.
+pdfplumber>=0.11.0
 openpyxl>=3.1.0
 python-dotenv>=1.0.0

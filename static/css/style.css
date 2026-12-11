@@ -42,6 +42,12 @@
     padding: 0;
 }
 
+html,
+body {
+    overflow-x: hidden;
+    max-width: 100%;
+}
+
 body {
     background: var(--ep-surface-app);
     color: var(--ep-text-body);
@@ -939,57 +945,82 @@ body {
 }
 
 /* ---------------------------------------------------------------------
-   DATA TABLES & SORTING
+   DATA TABLES & SORTING (ZERO HORIZONTAL SCROLL)
    --------------------------------------------------------------------- */
-.table-responsive {
-    overflow-x: auto;
+.table-responsive.ep-table-wrap {
+    overflow-x: hidden;
+    overflow-y: auto;
     border: 1px solid var(--border-color);
     border-radius: 12px;
     background-color: var(--bg-card);
-    max-height: 620px;
+    max-height: 640px;
+    width: 100%;
 }
 
-.data-table {
+.data-table.ep-dtable {
     width: 100%;
+    min-width: 0;
+    table-layout: fixed;
     border-collapse: collapse;
     font-family: inherit;
-    font-size: 12.5px;
+    font-size: 12px;
     text-align: left;
-    white-space: nowrap;
+    white-space: normal;
 }
 
-.data-table th {
+.data-table.ep-dtable thead th {
     background: var(--bg-surface);
     color: var(--text-muted);
     font-weight: 700;
-    font-size: 11px;
+    font-size: 10.5px;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding: 11px 14px;
+    letter-spacing: 0.04em;
+    padding: 10px 10px;
     border-bottom: 1px solid var(--border-color);
     position: sticky;
     top: 0;
     z-index: 10;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-.data-table td {
-    padding: 11px 14px;
+.data-table.ep-dtable tbody td {
+    padding: 10px 10px;
     border-bottom: 1px solid var(--border-color);
     color: var(--text-secondary);
-    font-size: 12.5px;
+    font-size: 12px;
     vertical-align: middle;
+    overflow: hidden;
 }
 
-.data-table tbody tr:nth-child(even) {
+.data-table.ep-dtable tbody tr:nth-child(even) {
     background-color: var(--bg-card);
 }
 
-.data-table tbody tr:hover {
+.data-table.ep-dtable tbody tr:hover {
     background-color: var(--bg-surface);
 }
 
-.data-table tbody tr:last-child td {
+.data-table.ep-dtable tbody tr:last-child td {
     border-bottom: 0;
+}
+
+.cell-ellipsis {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cell-nowrap {
+    white-space: nowrap;
+}
+
+.sort-btn--center {
+    width: 100%;
+    justify-content: center;
 }
 
 .sort-btn {
@@ -1092,27 +1123,37 @@ body {
 .advice-type {
     display: inline-flex;
     align-items: center;
-    padding: 4px 9px;
-    border-radius: 8px;
-    background: var(--primary-light);
-    color: var(--primary);
-    font-size: 11.5px;
-    font-weight: 700;
-}
-
-.issue-compact {
-    display: inline-block;
-    max-width: 240px;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     padding: 3px 8px;
-    border: 1px solid #f3d291;
     border-radius: 7px;
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.issue-compact {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 3px 7px;
+    border: 1px solid #f3d291;
+    border-radius: 6px;
     background: #fff9eb;
     color: #92400e;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
+}
+
+.issue-compact--fail {
+    border-color: #fca5a5;
+    background: var(--danger-light);
+    color: #991b1b;
 }
 
 .issue-none {
@@ -1120,9 +1161,9 @@ body {
 }
 
 .log-details-cell {
-    max-width: 280px;
     white-space: normal;
     word-break: break-word;
+    line-height: 1.35;
 }
 
 .table-footer {
@@ -1243,19 +1284,100 @@ body {
 
 .details-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
+}
+
+.details-grid--parties {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.details-grid--contract {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.details-grid--charges {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.details-grid--summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .detail-item {
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: 3px;
-    padding: 10px 12px;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 9px 11px;
     border: 1px solid var(--border-color);
     border-radius: 10px;
     background: var(--bg-card);
+}
+
+.detail-item--active {
+    border-color: color-mix(in oklab, var(--primary) 35%, white);
+    background: color-mix(in oklab, var(--primary) 4%, white);
+}
+
+.detail-item--active .detail-value {
+    color: var(--primary);
+}
+
+.detail-item--zero {
+    background: var(--bg-surface);
+}
+
+.detail-item--zero .detail-value {
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+.detail-item--total {
+    border-color: var(--border-dark);
+    background: var(--bg-card);
+}
+
+.detail-item--total .detail-value {
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.detail-item--rule-pass {
+    border-color: color-mix(in oklab, var(--success) 40%, white);
+    background: var(--success-light);
+}
+
+.detail-item--rule-pass .detail-label,
+.detail-item--rule-pass .detail-value {
+    color: #065f46;
+}
+
+.detail-item--rule-fail {
+    border-color: #ef4444;
+    background: var(--danger-light);
+}
+
+.detail-item--rule-fail .detail-label,
+.detail-item--rule-fail .detail-value {
+    color: #991b1b;
+}
+
+.detail-item--rule-review {
+    border-color: #f59e0b;
+    background: var(--warning-light);
+}
+
+.detail-item--rule-review .detail-label,
+.detail-item--rule-review .detail-value {
+    color: #92400e;
+}
+
+.detail-sub {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    line-height: 1.3;
 }
 
 .detail-item__head {
@@ -1426,13 +1548,28 @@ body {
 /* ---------------------------------------------------------------------
    RESPONSIVE BREAKPOINTS
    --------------------------------------------------------------------- */
-@media (max-width: 960px) {
-    .metrics-grid {
+@media (max-width: 1120px) {
+    .details-grid--charges {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .details-grid--contract {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 960px) {
+    .metrics-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .details-grid--parties,
+    .details-grid--summary {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 900px) {
     .nav-container {
         padding: 10px 14px;
         flex-wrap: wrap;
@@ -1464,27 +1601,29 @@ body {
         width: 100%;
     }
 
-    /* Mobile card layout for Advice Data table */
-    .table-responsive {
+    /* Mobile / narrow-screen card layout for both tables (zero horizontal scroll) */
+    .table-responsive.ep-table-wrap {
         border: none;
         background: transparent;
         max-height: none;
     }
 
-    #records-table thead {
+    .data-table.ep-dtable colgroup,
+    .data-table.ep-dtable thead {
         display: none;
     }
 
-    #records-table,
-    #records-table tbody,
-    #records-table tr,
-    #records-table td {
+    .data-table.ep-dtable,
+    .data-table.ep-dtable tbody,
+    .data-table.ep-dtable tr,
+    .data-table.ep-dtable tbody td {
         display: block;
         width: 100%;
         white-space: normal;
     }
 
-    #records-table tr.advice-row {
+    #records-table tr.advice-row,
+    #registry-table tbody tr {
         background: var(--bg-card);
         border: 1px solid var(--border-color);
         border-radius: 12px;
@@ -1492,7 +1631,8 @@ body {
         margin-bottom: 10px;
     }
 
-    #records-table tr.advice-row td {
+    #records-table tr.advice-row td,
+    #registry-table tbody tr td {
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -1502,7 +1642,8 @@ body {
         text-align: right;
     }
 
-    #records-table tr.advice-row td::before {
+    #records-table tr.advice-row td::before,
+    #registry-table tbody tr td::before {
         content: attr(data-label);
         font-size: 11px;
         font-weight: 700;
@@ -1512,7 +1653,8 @@ body {
         flex-shrink: 0;
     }
 
-    #records-table tr.advice-row td:last-child {
+    #records-table tr.advice-row td:last-child,
+    #registry-table tbody tr td:last-child {
         border-bottom: 0;
         padding-top: 8px;
     }

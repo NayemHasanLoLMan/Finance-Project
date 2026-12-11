@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from engine.config import DB_PATH
+from engine.config import DB_PATH, normalize_charge_name
 from engine.dedup import get_transaction_fingerprint
 from engine.validation import analyze_city_record
 from parsers.city import classify_city_advice
@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS advices (
     total_debited_bdt REAL,
     total_debited_source TEXT,
     validation_status TEXT NOT NULL DEFAULT 'verified',
+    validation_result TEXT NOT NULL DEFAULT 'PASS',
     raw_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -70,6 +71,7 @@ CREATE TABLE IF NOT EXISTS advice_charges (
     advice_id INTEGER NOT NULL,
     seq INTEGER NOT NULL,
     description TEXT NOT NULL,
+    standard_name TEXT NOT NULL DEFAULT '',
     currency TEXT NOT NULL DEFAULT 'BDT',
     amount_bdt REAL NOT NULL,
     FOREIGN KEY (advice_id) REFERENCES advices(id) ON DELETE CASCADE,
@@ -112,6 +114,22 @@ def init_db(db_path: Optional[Path] = None) -> Path:
     target = Path(db_path or DB_PATH)
     with _connect(target) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(advice_charges)").fetchall()
+        }
+        if "standard_name" not in cols:
+            conn.execute(
+                "ALTER TABLE advice_charges ADD COLUMN standard_name TEXT NOT NULL DEFAULT ''"
+            )
+        advice_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(advices)").fetchall()
+        }
+        if "validation_result" not in advice_cols:
+            conn.execute(
+                "ALTER TABLE advices ADD COLUMN validation_result TEXT NOT NULL DEFAULT 'PASS'"
+            )
         conn.commit()
     return target
 
@@ -164,6 +182,7 @@ def _advice_row_params(record: Dict[str, Any], now_iso: str) -> Dict[str, Any]:
         "total_debited_bdt": record.get("total_debited_bdt") if record.get("total_debited_bdt") is not None else total.get("amount"),
         "total_debited_source": total.get("source", "advice"),
         "validation_status": analysis["status"],
+        "validation_result": analysis["validation_result"],
         "raw_json": json.dumps(record, ensure_ascii=False),
         "created_at": now_iso,
         "updated_at": now_iso,
@@ -225,8 +244,8 @@ def sync_to_db(
                     conversion_rate, bill_id, bill_value_usd, bill_maturity_date, tenor,
                     accpt_booked_usd, no_of_amendment, value_increase_usd, value_decrease_usd,
                     new_shipment_date, new_expiry_date, debit_account, debit_currency,
-                    total_debited_bdt, total_debited_source, validation_status, raw_json,
-                    created_at, updated_at
+                    total_debited_bdt, total_debited_source, validation_status, validation_result,
+                    raw_json, created_at, updated_at
                 ) VALUES (
                     :fingerprint, :source_sha256, :source_file, :sheet_name, :document_type,
                     :bank_name, :advice_date, :customer, :customer_address, :beneficiary,
@@ -234,8 +253,8 @@ def sync_to_db(
                     :conversion_rate, :bill_id, :bill_value_usd, :bill_maturity_date, :tenor,
                     :accpt_booked_usd, :no_of_amendment, :value_increase_usd, :value_decrease_usd,
                     :new_shipment_date, :new_expiry_date, :debit_account, :debit_currency,
-                    :total_debited_bdt, :total_debited_source, :validation_status, :raw_json,
-                    :created_at, :updated_at
+                    :total_debited_bdt, :total_debited_source, :validation_status, :validation_result,
+                    :raw_json, :created_at, :updated_at
                 )
                 ON CONFLICT(fingerprint) DO UPDATE SET
                     source_sha256 = excluded.source_sha256,
@@ -268,6 +287,7 @@ def sync_to_db(
                     total_debited_bdt = excluded.total_debited_bdt,
                     total_debited_source = excluded.total_debited_source,
                     validation_status = excluded.validation_status,
+                    validation_result = excluded.validation_result,
                     raw_json = excluded.raw_json,
                     updated_at = excluded.updated_at
                 """,
@@ -282,15 +302,20 @@ def sync_to_db(
 
             conn.execute("DELETE FROM advice_charges WHERE advice_id = ?", (advice_id,))
             for seq, charge in enumerate(record.get("charges") or [], start=1):
+                description = str(charge.get("description") or "")
+                standard_name = str(
+                    charge.get("standard_name") or normalize_charge_name(description)
+                )
                 conn.execute(
                     """
-                    INSERT INTO advice_charges (advice_id, seq, description, currency, amount_bdt)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO advice_charges (advice_id, seq, description, standard_name, currency, amount_bdt)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
                         advice_id,
                         seq,
-                        str(charge.get("description") or ""),
+                        description,
+                        standard_name,
                         str(charge.get("currency") or "BDT"),
                         float(charge.get("amount") or 0.0),
                     ),
@@ -361,10 +386,17 @@ def get_db_stats(db_path: Optional[Path] = None) -> Dict[str, Any]:
                 "SELECT validation_status, COUNT(*) AS cnt FROM advices GROUP BY validation_status"
             ).fetchall()
         }
+        by_result = {
+            row["validation_result"]: row["cnt"]
+            for row in conn.execute(
+                "SELECT validation_result, COUNT(*) AS cnt FROM advices GROUP BY validation_result"
+            ).fetchall()
+        }
         total_issues = conn.execute("SELECT COUNT(*) FROM validation_issues").fetchone()[0]
         return {
             "total_advices": total,
             "by_sheet": by_sheet,
             "by_status": by_status,
+            "by_result": by_result,
             "total_issues": total_issues,
         }

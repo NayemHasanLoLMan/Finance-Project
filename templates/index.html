@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="/static/epic-pulse/css/ep-controls.css">
     <link rel="stylesheet" href="/static/epic-pulse/css/ep-surfaces.css">
     <link rel="stylesheet" href="/static/epic-pulse/css/ep-data.css">
-    <link rel="stylesheet" href="/static/css/style.css?v=5">
+    <link rel="stylesheet" href="/static/css/style.css?v=6">
 </head>
 <body>
     <!-- Top Navigation Header -->
@@ -214,7 +214,7 @@
                 <div class="records-header">
                     <div>
                         <h2>All Advice Records</h2>
-                        <p class="card-subtitle">Read-only Excel data. Expand a row to see grouped contract and charge details.</p>
+                        <p class="card-subtitle">Live workbook data synced from City Bank advices. Expand a row to see grouped contract and charge details.</p>
                     </div>
 
                     <!-- Search & Month Filter Toolbar -->
@@ -241,15 +241,19 @@
                             <button type="button" class="filter-pill active" data-type="ALL">All</button>
                             <button type="button" class="filter-pill" data-type="LC Acceptance">LC Acceptance</button>
                             <button type="button" class="filter-pill" data-type="LC Amendment">LC Amendment</button>
+                            <button type="button" class="filter-pill" data-type="LC Issuance">LC Issuance</button>
                             <button type="button" class="filter-pill" data-type="IWLC Issuance">IWLC Issuance</button>
+                            <button type="button" class="filter-pill" data-type="IWLC Amendment">IWLC Amendment</button>
+                            <button type="button" class="filter-pill" data-type="Shipping Guarantee">Shipping Guarantee</button>
                         </div>
                     </div>
-                    <div class="filter-group" role="group" aria-label="Filter by data check status">
-                        <span class="filter-group__label">Check:</span>
+                    <div class="filter-group" role="group" aria-label="Filter by validation result">
+                        <span class="filter-group__label">Validation:</span>
                         <div class="filter-pills" id="check-filter-pills">
                             <button type="button" class="filter-pill active" data-check="ALL">All</button>
-                            <button type="button" class="filter-pill" data-check="verified">Verified</button>
-                            <button type="button" class="filter-pill" data-check="needs_review">Needs review</button>
+                            <button type="button" class="filter-pill" data-check="PASS">Pass</button>
+                            <button type="button" class="filter-pill" data-check="FAIL">Fail</button>
+                            <button type="button" class="filter-pill" data-check="REVIEW">Review</button>
                         </div>
                     </div>
                     <button type="button" class="filter-reset" id="btn-reset-filters" hidden>Reset filters</button>
@@ -275,6 +279,17 @@
                 <!-- Responsive Table Wrapper -->
                 <div class="table-responsive ep-table-wrap">
                     <table class="data-table ep-dtable" id="records-table">
+                        <colgroup>
+                            <col style="width: 12%">
+                            <col style="width: 10%">
+                            <col style="width: 11%">
+                            <col style="width: 14%">
+                            <col style="width: 16%">
+                            <col style="width: 11%">
+                            <col style="width: 8%">
+                            <col style="width: 11%">
+                            <col style="width: 7%">
+                        </colgroup>
                         <thead>
                             <tr>
                                 <th><button type="button" class="sort-btn" data-sort="advice_type">Advice Type <span class="sort-ind" aria-hidden="true"></span></button></th>
@@ -282,10 +297,10 @@
                                 <th><button type="button" class="sort-btn" data-sort="reference">Reference <span class="sort-ind" aria-hidden="true"></span></button></th>
                                 <th><button type="button" class="sort-btn" data-sort="unit_name">Unit <span class="sort-ind" aria-hidden="true"></span></button></th>
                                 <th><button type="button" class="sort-btn" data-sort="vendor_name">Beneficiary <span class="sort-ind" aria-hidden="true"></span></button></th>
-                                <th class="text-right"><button type="button" class="sort-btn sort-btn--right" data-sort="total_bdt">Total Debited (BDT) <span class="sort-ind" aria-hidden="true"></span></button></th>
-                                <th><button type="button" class="sort-btn" data-sort="data_check">Data Check <span class="sort-ind" aria-hidden="true"></span></button></th>
+                                <th class="text-right"><button type="button" class="sort-btn sort-btn--right" data-sort="total_bdt">Total (BDT) <span class="sort-ind" aria-hidden="true"></span></button></th>
+                                <th class="text-center"><button type="button" class="sort-btn sort-btn--center" data-sort="data_check">Check <span class="sort-ind" aria-hidden="true"></span></button></th>
                                 <th>Issue Found</th>
-                                <th>Details</th>
+                                <th class="text-right">Details</th>
                             </tr>
                         </thead>
                         <tbody id="records-tbody">
@@ -324,10 +339,19 @@
 
                 <div class="table-responsive ep-table-wrap">
                     <table class="data-table ep-dtable" id="registry-table">
+                        <colgroup>
+                            <col style="width: 9%">
+                            <col style="width: 8%">
+                            <col style="width: 27%">
+                            <col style="width: 14%">
+                            <col style="width: 10%">
+                            <col style="width: 9%">
+                            <col style="width: 23%">
+                        </colgroup>
                         <thead>
                             <tr>
                                 <th>Status</th>
-                                <th>Data Check</th>
+                                <th class="text-center">Check</th>
                                 <th>File Name</th>
                                 <th>Document Type</th>
                                 <th>SHA-256</th>
@@ -351,6 +375,6 @@
         </section>
     </main>
 
-    <script src="/static/js/app.js?v=5"></script>
+    <script src="/static/js/app.js?v=10"></script>
 </body>
 </html>

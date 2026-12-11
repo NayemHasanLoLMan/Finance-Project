@@ -10,6 +10,7 @@ from app import _resolve_workbook_formulas, parse_multipart_form
 from engine.config import (
     CITY_LEGACY_SHEET_HEADERS,
     CITY_SHEET_HEADERS,
+    MASTER_SHEET_NAME,
 )
 from engine.db import get_db_stats, query_advices, sync_to_db
 from engine.excel_sync import (
@@ -165,13 +166,14 @@ class TestValidationAndExcelSync(unittest.TestCase):
             # Verify formula resolution for dashboard API
             wb = openpyxl.load_workbook(excel_path, data_only=False)
             try:
-                ws = wb["LC Acceptance"]
+                ws = wb[MASTER_SHEET_NAME]
                 headers = [cell.value for cell in ws[1]]
-                self.assertEqual(headers, CITY_SHEET_HEADERS["LC Acceptance"])
+                self.assertEqual(headers, CITY_SHEET_HEADERS[MASTER_SHEET_NAME])
                 row_values = [cell.value for cell in ws[2]]
                 row_dict = dict(zip(headers, row_values))
-                resolved = _resolve_workbook_formulas("LC Acceptance", row_dict, 2)
-                self.assertAlmostEqual(resolved["Total Debited (BDT)"], 17517.20, places=2)
+                resolved = _resolve_workbook_formulas(MASTER_SHEET_NAME, row_dict, 2)
+                self.assertEqual(resolved["Advice Type"], "LC Acceptance")
+                self.assertAlmostEqual(resolved["Total Debited"], 17517.20, places=2)
                 self.assertAlmostEqual(
                     resolved["Total Debited (USD Equivalent)"],
                     convert_bdt_to_usd(17517.20, 123.55),
@@ -183,14 +185,14 @@ class TestValidationAndExcelSync(unittest.TestCase):
     def test_legacy_workbook_migration(self) -> None:
         rec = parse_city_advice(SAMPLE_ACCEPTANCE_TEXT)
         assert rec is not None
-        row_data = record_to_sheet_row(rec, "LC Acceptance")
+        row_data = record_to_sheet_row(rec, MASTER_SHEET_NAME)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             excel_path = Path(tmpdir) / "Legacy.xlsx"
             wb = openpyxl.Workbook()
             ws = wb.active
-            ws.title = "LC Acceptance"
-            legacy_headers = CITY_LEGACY_SHEET_HEADERS["LC Acceptance"]
+            ws.title = MASTER_SHEET_NAME
+            legacy_headers = CITY_LEGACY_SHEET_HEADERS[MASTER_SHEET_NAME]
             ws.append(legacy_headers)
             ws.append([row_data[h] for h in legacy_headers])
             wb.save(excel_path)
@@ -201,8 +203,8 @@ class TestValidationAndExcelSync(unittest.TestCase):
 
             wb2 = openpyxl.load_workbook(excel_path, data_only=False)
             try:
-                migrated_headers = [c.value for c in wb2["LC Acceptance"][1]]
-                self.assertEqual(migrated_headers, CITY_SHEET_HEADERS["LC Acceptance"])
+                migrated_headers = [c.value for c in wb2[MASTER_SHEET_NAME][1]]
+                self.assertEqual(migrated_headers, CITY_SHEET_HEADERS[MASTER_SHEET_NAME])
             finally:
                 wb2.close()
 
@@ -211,7 +213,6 @@ class TestValidationAndExcelSync(unittest.TestCase):
         assert rec is not None
         analysis = analyze_city_record(rec)
         self.assertIn("LC Value (BDT)", analysis["flagged_fields"])
-        self.assertIn("LC Value (USD Equivalent)", analysis["flagged_fields"])
         self.assertNotIn("Conversion Rate", analysis["flagged_fields"])
         self.assertNotIn("LC Value (USD)", analysis["flagged_fields"])
 
@@ -221,7 +222,7 @@ class TestValidationAndExcelSync(unittest.TestCase):
 
             wb = openpyxl.load_workbook(excel_path, data_only=False)
             try:
-                ws = wb["LC Amendment"]
+                ws = wb[MASTER_SHEET_NAME]
                 headers = [c.value for c in ws[1]]
                 bdt_col = headers.index("LC Value (BDT)") + 1
                 rate_col = headers.index("Conversion Rate") + 1
@@ -342,6 +343,104 @@ class TestValidationAndExcelSync(unittest.TestCase):
                 self.assertTrue(first)
                 with try_process_lock(lock_file) as second:
                     self.assertFalse(second)
+
+    def test_standard_charge_normalization_and_zero_defaults(self) -> None:
+        lc_issuance_text = """
+CITY BANK PLC.
+Date: 10-OCT-2026
+TRANSACTION ADVICE - LC ISSUANCE
+GREEN TEXTILE LIMITED
+Plot # 12, Gazipur
+Beneficiary : ALPHA FABRICS LTD
+LC Number : 075126099001
+LC Issue Date : 10-OCT-2026
+LC Value : USD 10,000.00 / BDT 1,233,000.00
+Conversion Rate : 123.30
+CHARGE DETAILS
+LC Commission BDT 3,500.00
+SWIFT Charge LC BDT 1,000.00
+Stamp Charge (TSD) BDT 300.00
+Total Debited:1103483349001 BDT 4,800.00
+"""
+        rec = parse_city_advice(lc_issuance_text)
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec["sheet_name"], "LC Issuance")
+        self.assertEqual(rec["lc_number"], "075126099001")
+        self.assertEqual(rec["bank_deduction_date"], "2026-10-10")
+        self.assertEqual(rec["lc_issue_date"], "2026-10-10")
+        self.assertEqual(rec["details"]["lc_value"], {"USD": 10000.0, "BDT": 1233000.0})
+        self.assertEqual(rec["conversion_rate"], 123.3)
+        std = rec["details"]["standardized_charges"]
+        self.assertEqual(std["LC opening commission"], 3500.0)
+        self.assertEqual(std["SWIFT Charge"], 1000.0)
+        self.assertEqual(std["Stationery charge"], 0.0)
+        self.assertEqual(std["IMP charge"], 0.0)
+        self.assertEqual(std["Stamp duty"], 300.0)
+        self.assertEqual(std["Acceptance commission"], 0.0)
+        analysis = analyze_city_record(rec)
+        self.assertEqual(analysis["status"], "verified")
+        self.assertEqual(analysis["validation_result"], "PASS")
+
+        shgt_text = """
+CITY BANK PLC.
+Date: 11-OCT-2026
+TRANSACTION ADVICE - SHIPPING GUARANTEE
+GREEN TEXTILE LIMITED
+Beneficiary : ALPHA FABRICS LTD
+LC Number : 075126099001
+LC Issue Date : 10-OCT-2026
+LC Value : USD 10,000.00
+Bill Value : USD 4,000.00
+Conversion Rate : 123.30
+CHARGE DETAILS
+SHGT Charge BDT 1,500.00
+Total Debited:1103483349001 BDT 1,500.00
+"""
+        shgt = parse_city_advice(shgt_text)
+        self.assertIsNotNone(shgt)
+        assert shgt is not None
+        self.assertEqual(shgt["sheet_name"], "Shipping Guarantee")
+        self.assertEqual(shgt["lc_number"], "075126099001")
+        self.assertEqual(shgt["bank_deduction_date"], "2026-10-11")
+        self.assertEqual(shgt["bill_value_usd"], 4000.0)
+        self.assertEqual(shgt["charges"][0]["standard_name"], "Shipping guarantee charge")
+        self.assertEqual(shgt["details"]["standardized_charges"]["Shipping guarantee charge"], 1500.0)
+        shgt_analysis = analyze_city_record(shgt)
+        self.assertEqual(shgt_analysis["status"], "verified")
+        self.assertEqual(shgt_analysis["validation_result"], "PASS")
+
+    def test_in_place_legacy_charge_header_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "LegacyHeaders.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = MASTER_SHEET_NAME
+            legacy_map = {
+                "Acceptance commission": "Acceptance commission (BDT)",
+                "SWIFT Charge": "SWIFT Charge (BDT)",
+                "Total Debited": "Total Debited (BDT)",
+            }
+            old_headers = [legacy_map.get(h, h) for h in CITY_SHEET_HEADERS[MASTER_SHEET_NAME]]
+            for col, h in enumerate(old_headers, 1):
+                ws.cell(1, col, h)
+            ws.cell(2, 1, "LC Acceptance")
+            ws.cell(2, 2, "CITY BANK PLC.")
+            ws.cell(2, 3, "2026-09-23")
+            ws.cell(2, 6, "OLD-LC-1")
+            ws.cell(2, 11, 500.0)
+            wb.save(target)
+            wb.close()
+
+            sync_records_to_excel([], target)
+            wb = openpyxl.load_workbook(target, data_only=False)
+            headers = [
+                wb[MASTER_SHEET_NAME].cell(1, c).value
+                for c in range(1, len(CITY_SHEET_HEADERS[MASTER_SHEET_NAME]) + 1)
+            ]
+            self.assertEqual(headers, CITY_SHEET_HEADERS[MASTER_SHEET_NAME])
+            self.assertEqual(wb[MASTER_SHEET_NAME]["F2"].value, "OLD-LC-1")
+            wb.close()
 
 
 if __name__ == "__main__":

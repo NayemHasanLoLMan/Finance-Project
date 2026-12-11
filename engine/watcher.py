@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import List, Set, Tuple
 
 from engine.config import DB_PATH, INPUT_DIR, LOCK_PATH, REGISTRY_PATH, TARGET_EXCEL, log
-from engine.db import sync_to_db
+from engine.db import init_db, sync_to_db
 from engine.dedup import compute_file_hash, load_registry
 from engine.excel_sync import sync_records_to_excel
 from engine.locking import try_process_lock
@@ -35,6 +35,7 @@ def scan_and_process() -> int:
     """Scan City Bank PDFs and sync records into the master workbook."""
     with try_process_lock(LOCK_PATH) as acquired:
         if not acquired:
+            log("[SKIPPED] Another pipeline process (dashboard or watcher) is syncing; stop it if it runs old code.")
             return 0
 
         registry = load_registry(REGISTRY_PATH)
@@ -77,6 +78,8 @@ def scan_and_process() -> int:
         all_records = load_records()
         if not DB_PATH.exists() and (all_records or registry):
             sync_to_db(all_records, registry)
+        elif DB_PATH.exists():
+            init_db(DB_PATH)
         if all_records:
             added, _ = sync_records_to_excel(all_records)
             if added:

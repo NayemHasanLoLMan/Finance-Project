@@ -6,9 +6,11 @@ import openpyxl
 
 from engine.config import (
     CITY_LEGACY_SHEET_HEADERS,
+    CITY_SHEET_COLUMN_LETTERS,
     CITY_SHEET_HEADERS,
     CITY_USD_EQUIVALENT_COLUMNS,
-    SHEET_NAME,
+    MASTER_SHEET_NAME,
+    STANDARD_CHARGE_NAMES,
 )
 from engine.excel_sync import record_to_sheet_row, sync_records_to_excel
 from parsers.city import classify_city_advice
@@ -70,6 +72,65 @@ def sample_records():
                 "certificate_charge": 250.0,
             },
         },
+        {
+            "document_type": "IWLC AMENDMENT",
+            "sheet_name": "IWLC Amendment",
+            "bank_name": "CITY BANK PLC.",
+            "bank_deduction_date": "2026-12-10",
+            "unit_name": "TEST UNIT",
+            "vendor_name": "TEST VENDOR",
+            "details": {
+                "iwlc_number": "000006",
+                "lc_issue_date": "2026-11-12",
+                "iwlc_value": {"USD": 2000.0, "BDT": 246600.0},
+                "conversion_rate": 123.3,
+                "no_of_amendment": 4,
+                "value_increase": {"USD": 500.0},
+                "value_decrease": {"USD": 0.0},
+                "new_shipment_date": "2027-01-31",
+                "new_expiry_date": "2027-02-21",
+                "contract_registration_fee": 500.0,
+                "certificate_charge": 250.0,
+            },
+        },
+        {
+            "document_type": "LC ISSUANCE",
+            "sheet_name": "LC Issuance",
+            "bank_name": "CITY BANK PLC.",
+            "bank_deduction_date": "2026-10-05",
+            "unit_name": "TEST UNIT",
+            "vendor_name": "TEST VENDOR",
+            "details": {
+                "lc_number": "000004",
+                "lc_issue_date": "2026-10-05",
+                "lc_value": {"USD": 2000.0, "BDT": 246600.0},
+                "conversion_rate": 123.3,
+            },
+            "charges": [
+                {"description": "LC Commission", "standard_name": "LC opening commission", "currency": "BDT", "amount": 1000.0},
+                {"description": "SWIFT Charge LC", "standard_name": "SWIFT Charge", "currency": "BDT", "amount": 500.0},
+            ],
+            "total_debited": {"currency": "BDT", "amount": 1500.0},
+        },
+        {
+            "document_type": "SHIPPING GUARANTEE",
+            "sheet_name": "Shipping Guarantee",
+            "bank_name": "CITY BANK PLC.",
+            "bank_deduction_date": "2026-10-06",
+            "unit_name": "TEST UNIT",
+            "vendor_name": "TEST VENDOR",
+            "details": {
+                "lc_number": "000005",
+                "lc_issue_date": "2026-09-01",
+                "lc_value": {"USD": 2000.0},
+                "bill_value": {"USD": 1000.0},
+                "conversion_rate": 123.3,
+            },
+            "charges": [
+                {"description": "SHGT Charge", "standard_name": "Shipping guarantee charge", "currency": "BDT", "amount": 1500.0},
+            ],
+            "total_debited": {"currency": "BDT", "amount": 1500.0},
+        },
     ]
 
 
@@ -89,90 +150,118 @@ class CityAdviceWorkbookTests(unittest.TestCase):
                 {"bill_value": {"USD": 1}, "acceptance_commission": 1},
                 [],
             ),
-            SHEET_NAME,
+            "LC Acceptance",
         )
         self.assertIsNone(classify_city_advice("OTHER ADVICE", {}, []))
 
-    def test_calculates_all_bdt_values_as_usd_equivalents(self):
-        acceptance, amendment, iwlc = sample_records()
+    def test_calculates_only_total_debited_as_usd_equivalent(self):
+        acceptance, amendment, iwlc, iwlc_amd, issuance, shgt = sample_records()
 
-        acceptance_row = record_to_sheet_row(acceptance, "LC Acceptance")
-        amendment_row = record_to_sheet_row(amendment, "LC Amendment")
-        iwlc_row = record_to_sheet_row(iwlc, "IWLC Issuance")
+        acceptance_row = record_to_sheet_row(acceptance)
+        amendment_row = record_to_sheet_row(amendment)
+        iwlc_row = record_to_sheet_row(iwlc)
+        iwlc_amd_row = record_to_sheet_row(iwlc_amd)
+        issuance_row = record_to_sheet_row(issuance)
+        shgt_row = record_to_sheet_row(shgt)
 
-        self.assertEqual(acceptance_row["Acceptance Commission (USD Equivalent)"], 0.81)
-        self.assertEqual(acceptance_row["SWIFT Charge Import Bills (USD Equivalent)"], 0.16)
+        self.assertEqual(acceptance_row["Advice Type"], "LC Acceptance")
+        self.assertIsNone(acceptance_row["No of Amendment"])
+        self.assertIsNone(acceptance_row["LC Value (BDT)"])
         self.assertEqual(acceptance_row["Total Debited (USD Equivalent)"], 0.97)
-        self.assertEqual(amendment_row["LC Value (USD Equivalent)"], 1500.0)
-        self.assertEqual(amendment_row["Commission on Amendment (USD Equivalent)"], 1.62)
-        self.assertEqual(amendment_row["SWIFT Charge LC Amendment (USD Equivalent)"], 0.41)
-        self.assertEqual(iwlc_row["IWLC Value (USD Equivalent)"], 1500.0)
-        self.assertEqual(iwlc_row["Contract Registration Fee (USD Equivalent)"], 4.06)
-        self.assertEqual(iwlc_row["Certificate Charge (USD Equivalent)"], 2.03)
+        self.assertEqual(amendment_row["Advice Type"], "LC Amendment")
+        self.assertIsNone(amendment_row["Bill Value (USD)"])
+        self.assertEqual(amendment_row["Total Debited (USD Equivalent)"], 2.03)
+        self.assertEqual(iwlc_row["Advice Type"], "IWLC Issuance")
+        self.assertEqual(iwlc_row["LC Number"], "000003")
+        self.assertIsNone(iwlc_row["LC Issue Date"])
+        self.assertEqual(iwlc_row["Total Debited (USD Equivalent)"], 6.08)
+        self.assertEqual(iwlc_amd_row["Advice Type"], "IWLC Amendment")
+        self.assertEqual(iwlc_amd_row["Total Debited (USD Equivalent)"], 6.08)
+        # Missing LC Issuance charges default to 0.0 and carry no "(BDT)" suffix
+        self.assertEqual(issuance_row["LC opening commission"], 1000.0)
+        self.assertEqual(issuance_row["SWIFT Charge"], 500.0)
+        self.assertEqual(issuance_row["Stationery charge"], 0.0)
+        self.assertEqual(issuance_row["IMP charge"], 0.0)
+        self.assertEqual(issuance_row["Stamp duty"], 0.0)
+        self.assertEqual(issuance_row["Total Debited (USD Equivalent)"], 12.17)
+        self.assertEqual(shgt_row["Shipping guarantee charge"], 1500.0)
+        self.assertEqual(shgt_row["Total Debited (USD Equivalent)"], 12.17)
+        # No (BDT) suffix on charge columns and no individual charge USD Equivalent columns
+        self.assertNotIn("Acceptance commission (BDT)", acceptance_row)
+        self.assertNotIn("Acceptance commission (USD Equivalent)", acceptance_row)
+        self.assertNotIn("LC Value (USD Equivalent)", amendment_row)
 
-    def test_every_bdt_column_has_a_usd_equivalent(self):
-        for sheet_name, headers in CITY_SHEET_HEADERS.items():
-            bdt_headers = {header for header in headers if header.endswith("(BDT)")}
-            converted_headers = {
-                bdt_header
-                for bdt_header, _ in CITY_USD_EQUIVALENT_COLUMNS[sheet_name].values()
-            }
-            self.assertEqual(bdt_headers, converted_headers, sheet_name)
+    def test_only_total_debited_has_a_usd_equivalent(self):
+        self.assertEqual(
+            CITY_USD_EQUIVALENT_COLUMNS[MASTER_SHEET_NAME],
+            {"Total Debited (USD Equivalent)": ("Total Debited", "Conversion Rate")},
+        )
+        for name in STANDARD_CHARGE_NAMES:
+            self.assertIn(name, CITY_SHEET_HEADERS[MASTER_SHEET_NAME])
+            self.assertNotIn(f"{name} (BDT)", CITY_SHEET_HEADERS[MASTER_SHEET_NAME])
 
     def test_adds_and_deduplicates_all_advice_types(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir) / "summary.xlsx"
             records = sample_records()
-            self.assertEqual(sync_records_to_excel(records, target), (3, 0))
-            self.assertEqual(sync_records_to_excel(records, target), (0, 3))
+            self.assertEqual(sync_records_to_excel(records, target), (6, 0))
+            self.assertEqual(sync_records_to_excel(records, target), (0, 6))
 
             wb = openpyxl.load_workbook(target, data_only=False)
-            self.assertEqual(wb.sheetnames, list(CITY_SHEET_HEADERS))
-            for sheet_name, headers in CITY_SHEET_HEADERS.items():
-                ws = wb[sheet_name]
-                self.assertEqual(ws.max_column, len(headers))
-                self.assertEqual(
-                    [ws.cell(1, col).value for col in range(1, len(headers) + 1)],
-                    headers,
-                )
-                self.assertEqual(ws.max_row, 2)
-                for header in CITY_USD_EQUIVALENT_COLUMNS[sheet_name]:
-                    column = headers.index(header) + 1
-                    self.assertTrue(ws.cell(2, column).value.startswith("="))
-            self.assertEqual(wb["LC Acceptance"]["E2"].value, "000001")
-            self.assertEqual(wb["LC Amendment"]["Q2"].value, "=O2+P2")
-            self.assertEqual(wb["IWLC Issuance"]["K2"].value, "=I2+J2")
+            self.assertEqual(wb.sheetnames, [MASTER_SHEET_NAME])
+            ws = wb[MASTER_SHEET_NAME]
+            headers = CITY_SHEET_HEADERS[MASTER_SHEET_NAME]
+            self.assertEqual(ws.max_column, len(headers))
             self.assertEqual(
-                wb["LC Acceptance"]["O2"].value,
-                '=IF(OR(L2="",H2=""),"",IFERROR(ROUND(L2/H2,2),""))',
+                [ws.cell(1, col).value for col in range(1, len(headers) + 1)],
+                headers,
+            )
+            self.assertEqual(ws.max_row, 7)
+            self.assertEqual(ws["A2"].value, "LC Acceptance")
+            self.assertEqual(ws["F2"].value, "000001")
+            self.assertIsNone(ws["L2"].value)  # No of Amendment empty for LC Acceptance
+            self.assertEqual(ws["A3"].value, "LC Amendment")
+            self.assertEqual(ws["A4"].value, "IWLC Issuance")
+            self.assertEqual(ws["A5"].value, "IWLC Amendment")
+            self.assertEqual(ws["A6"].value, "LC Issuance")
+            self.assertEqual(ws["A7"].value, "Shipping Guarantee")
+            total_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited"]
+            usd_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited (USD Equivalent)"]
+            rate_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Conversion Rate"]
+            self.assertEqual(ws[f"{total_col}2"].value, "=SUM(Q2:Z2)")
+            self.assertEqual(
+                ws[f"{usd_col}2"].value,
+                f'=IF(OR({total_col}2="",{rate_col}2=""),"",IFERROR(ROUND({total_col}2/{rate_col}2,2),""))',
             )
             wb.close()
 
-    def test_migrates_existing_acceptance_sheet_without_losing_columns(self):
+    def test_migrates_existing_sheet_without_losing_columns(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir) / "summary.xlsx"
             wb = openpyxl.Workbook()
             ws = wb.active
-            ws.title = SHEET_NAME
-            for col, header in enumerate(CITY_LEGACY_SHEET_HEADERS[SHEET_NAME], 1):
+            ws.title = MASTER_SHEET_NAME
+            for col, header in enumerate(CITY_LEGACY_SHEET_HEADERS[MASTER_SHEET_NAME], 1):
                 ws.cell(1, col, header)
-            ws.cell(2, 1, "CITY BANK PLC.")
-            ws.cell(2, 5, "LEGACY-001")
-            ws.cell(2, 2, "2026-01-01")
-            ws.cell(2, 9, 100.0)
+            ws.cell(2, 1, "LC Acceptance")
+            ws.cell(2, 2, "CITY BANK PLC.")
+            ws.cell(2, 3, "2026-01-01")
+            ws.cell(2, 6, "LEGACY-001")
+            ws.cell(2, 11, 100.0)
             wb.save(target)
             wb.close()
 
             sync_records_to_excel(sample_records(), target)
             wb = openpyxl.load_workbook(target, data_only=False)
-            self.assertEqual(wb.sheetnames, list(CITY_SHEET_HEADERS))
-            self.assertEqual(wb[SHEET_NAME]["E2"].value, "LEGACY-001")
-            self.assertEqual(wb[SHEET_NAME].max_column, len(CITY_SHEET_HEADERS[SHEET_NAME]))
-            self.assertEqual(wb["LC Amendment"].max_column, len(CITY_SHEET_HEADERS["LC Amendment"]))
-            self.assertEqual(wb["IWLC Issuance"].max_column, len(CITY_SHEET_HEADERS["IWLC Issuance"]))
+            self.assertEqual(wb.sheetnames, [MASTER_SHEET_NAME])
+            self.assertEqual(wb[MASTER_SHEET_NAME]["F2"].value, "LEGACY-001")
+            self.assertEqual(wb[MASTER_SHEET_NAME].max_column, len(CITY_SHEET_HEADERS[MASTER_SHEET_NAME]))
+            total_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited"]
+            usd_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited (USD Equivalent)"]
+            rate_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Conversion Rate"]
             self.assertEqual(
-                wb[SHEET_NAME]["O2"].value,
-                '=IF(OR(L2="",H2=""),"",IFERROR(ROUND(L2/H2,2),""))',
+                wb[MASTER_SHEET_NAME][f"{usd_col}2"].value,
+                f'=IF(OR({total_col}2="",{rate_col}2=""),"",IFERROR(ROUND({total_col}2/{rate_col}2,2),""))',
             )
             wb.close()
 
@@ -182,7 +271,7 @@ class CityAdviceWorkbookTests(unittest.TestCase):
             records = sample_records()
             sync_records_to_excel(records, target)
             wb = openpyxl.load_workbook(target)
-            wb["LC Amendment"]["A1"] = "Unexpected Header"
+            wb[MASTER_SHEET_NAME]["A1"] = "Unexpected Header"
             wb.save(target)
             wb.close()
 
@@ -191,10 +280,10 @@ class CityAdviceWorkbookTests(unittest.TestCase):
 
             wb = openpyxl.load_workbook(target, read_only=True)
             self.assertEqual(
-                wb["LC Amendment"].max_column,
-                len(CITY_SHEET_HEADERS["LC Amendment"]),
+                wb[MASTER_SHEET_NAME].max_column,
+                len(CITY_SHEET_HEADERS[MASTER_SHEET_NAME]),
             )
-            self.assertEqual(wb["LC Amendment"]["A1"].value, "Unexpected Header")
+            self.assertEqual(wb[MASTER_SHEET_NAME]["A1"].value, "Unexpected Header")
             wb.close()
 
 

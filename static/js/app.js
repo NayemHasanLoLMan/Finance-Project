@@ -146,10 +146,24 @@ document.addEventListener('DOMContentLoaded', () => {
         return `${diffDays}d ago`;
     }
 
+    const STANDARD_CHARGE_NAMES = [
+        'LC opening commission',
+        'LC amendment commission',
+        'Acceptance commission',
+        'SWIFT Charge',
+        'Shipping guarantee charge',
+        'Stationery charge',
+        'IMP charge',
+        'Stamp duty',
+        'Contract registration fee',
+        'Certificate charge',
+    ];
+    const CURRENCY_FIELD_SET = new Set([...STANDARD_CHARGE_NAMES, 'Total Debited']);
+
     function formatCell(header, value) {
         if (value === null || value === undefined || value === '') return '-';
         if (header.includes('Date')) return formatDisplayDate(value);
-        if (typeof value === 'number' && (header.includes('(USD') || header.includes('(BDT)'))) {
+        if (typeof value === 'number' && (header.includes('(USD') || header.includes('(BDT)') || CURRENCY_FIELD_SET.has(header))) {
             return formatCurrency(value);
         }
         if (typeof value === 'number' && header === 'Conversion Rate') return value.toFixed(2);
@@ -252,10 +266,10 @@ document.addEventListener('DOMContentLoaded', () => {
             kpiCardExtracted.classList.toggle('is-active', filterType === 'ALL' && filterCheck === 'ALL');
         }
         if (kpiCardVerified) {
-            kpiCardVerified.classList.toggle('is-active', filterCheck === 'verified');
+            kpiCardVerified.classList.toggle('is-active', filterCheck === 'PASS');
         }
         if (kpiCardReview) {
-            kpiCardReview.classList.toggle('is-active', filterCheck === 'needs_review');
+            kpiCardReview.classList.toggle('is-active', filterCheck === 'NEEDS_REVIEW' || filterCheck === 'REVIEW' || filterCheck === 'FAIL');
         }
         const query = (recordSearch ? recordSearch.value : '').trim();
         const hasFilters = filterType !== 'ALL' || filterCheck !== 'ALL' || filterMonth !== 'ALL' || query.length > 0;
@@ -289,7 +303,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const query = (recordSearch ? recordSearch.value : '').trim().toLowerCase();
         const filtered = adviceRecords.filter(record => {
             if (filterType !== 'ALL' && record.advice_type !== filterType) return false;
-            if (filterCheck !== 'ALL' && record.data_check !== filterCheck) return false;
+            if (filterCheck !== 'ALL') {
+                const res = record.validation_result || (record.data_check === 'verified' ? 'PASS' : 'REVIEW');
+                if (filterCheck === 'NEEDS_REVIEW') {
+                    if (record.data_check !== 'needs_review') return false;
+                } else if (res !== filterCheck) {
+                    return false;
+                }
+            }
             if (filterMonth !== 'ALL') {
                 const dateStr = String(record.advice_date || '');
                 if (!dateStr.startsWith(filterMonth)) return false;
@@ -314,8 +335,10 @@ document.addEventListener('DOMContentLoaded', () => {
             let va;
             let vb;
             if (sortField === 'total_bdt') {
-                va = Number((a.values || {})['Total Debited (BDT)'] ?? -Infinity);
-                vb = Number((b.values || {})['Total Debited (BDT)'] ?? -Infinity);
+                const vaObj = a.values || {};
+                const vbObj = b.values || {};
+                va = Number(vaObj['Total Debited'] ?? vaObj['Total Debited (BDT)'] ?? -Infinity);
+                vb = Number(vbObj['Total Debited'] ?? vbObj['Total Debited (BDT)'] ?? -Infinity);
                 return (va - vb) * dirMult;
             }
             va = String(a[sortField] || '').toLowerCase();
@@ -336,7 +359,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         filtered.forEach(rec => {
             const values = rec.values || {};
-            const bdt = Number(values['Total Debited (BDT)']);
+            const bdt = Number(values['Total Debited'] ?? values['Total Debited (BDT)']);
             const usd = Number(values['Total Debited (USD Equivalent)']);
             if (Number.isFinite(bdt)) {
                 totalBdt += bdt;
@@ -355,10 +378,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function renderDataCheck(record) {
+        const result = record.validation_result;
+        if (result === 'PASS') {
+            return '<span class="badge badge-success" title="PASS: Calculated Total equals Bank Total Debited (Difference = 0.00)">PASS</span>';
+        }
+        if (result === 'FAIL') {
+            return '<span class="badge badge-danger" title="FAIL: Calculated Total does not equal Bank Total Debited (Difference != 0.00)">FAIL</span>';
+        }
+        if (result === 'REVIEW') {
+            return '<span class="badge badge-warning" title="REVIEW: Required information missing or value discrepancy">REVIEW</span>';
+        }
         const checks = {
-            verified: ['badge-success', 'Verified'],
-            needs_review: ['badge-warning', 'Needs review'],
-            not_checked: ['badge-neutral', 'Not checked']
+            verified: ['badge-success', 'PASS'],
+            needs_review: ['badge-warning', 'REVIEW'],
+            not_checked: ['badge-neutral', 'N/A']
         };
         const [badgeClass, label] = checks[record.data_check] || checks.not_checked;
         return `<span class="badge ${badgeClass}">${label}</span>`;
@@ -367,12 +400,13 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderCompactIssue(record) {
         const issues = record.data_check_details || [];
         if (record.data_check !== 'needs_review' || !issues.length) {
-            return '<span class="issue-none">-</span>';
+            return '<span class="issue-none">&mdash;</span>';
         }
         const first = issues[0].split('.')[0];
         const prefix = issues.length > 1 ? `${issues.length} issues · ` : '';
         const text = `${prefix}${first}`;
-        return `<span class="issue-compact" title="${escapeHtml(issues.join('\n'))}">${escapeHtml(text)}</span>`;
+        const cls = record.validation_result === 'FAIL' ? 'issue-compact issue-compact--fail' : 'issue-compact';
+        return `<span class="${cls}" title="${escapeHtml(issues.join('\n'))}">${escapeHtml(text)}</span>`;
     }
 
     function getIssueInfo(record) {
@@ -397,11 +431,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
         (record.data_check_details || []).forEach(msg => {
             if (msg.startsWith('LC Value:') || msg.includes('USD/BDT')) {
-                addFields(['LC Value (BDT)', 'LC Value (USD Equivalent)'], 'fx_conversion', msg);
+                addFields(['LC Value (BDT)'], 'fx_conversion', msg);
             } else if (msg.startsWith('IWLC Value:')) {
-                addFields(['IWLC Value (BDT)', 'IWLC Value (USD Equivalent)'], 'fx_conversion', msg);
+                addFields(['IWLC Value (BDT)'], 'fx_conversion', msg);
             } else if (msg.startsWith('Total Debited:')) {
-                addFields(['Total Debited (BDT)', 'Total Debited (USD Equivalent)'], 'total_debited', msg);
+                addFields(['Total Debited', 'Total Debited (USD Equivalent)'], 'total_debited', msg);
             } else {
                 addFields([], 'review_note', msg);
             }
@@ -425,23 +459,28 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         });
 
-        function renderDetailItem(header, val) {
+        function renderDetailItem(header, val, extraClass = '') {
             const isFlagged = flaggedSet.has(header);
             const isError = fieldCategories.get(header) === 'total_debited';
             const notes = fieldNotes.get(header) || [];
-            const cls = isFlagged
-                ? `detail-item detail-item--flagged${isError ? ' detail-item--error' : ''}`
-                : 'detail-item';
+            const isNumericOrDate = CURRENCY_FIELD_SET.has(header) || header.includes('(BDT)') || header.includes('(USD') || header.includes('Date') || header === 'Conversion Rate' || header.includes('Number');
+            const classes = ['detail-item'];
+            if (extraClass) classes.push(extraClass);
+            if (isFlagged) {
+                classes.push('detail-item--flagged');
+                if (isError) classes.push('detail-item--error');
+            }
             const tag = isFlagged
-                ? `<span class="detail-flag">${isError ? 'Mismatch' : 'Issue'}</span>`
+                ? `<span class="detail-flag">${isError ? 'FAIL' : 'REVIEW'}</span>`
                 : '';
             const titleAttr = isFlagged && notes.length
                 ? ` title="${escapeHtml(notes.join('\n'))}"`
                 : '';
-            return `<div class="${cls}"${titleAttr}><div class="detail-item__head"><span class="detail-label">${escapeHtml(header)}</span>${tag}</div><strong class="detail-value">${escapeHtml(formatCell(header, val))}</strong></div>`;
+            const valCls = isNumericOrDate ? 'detail-value font-mono' : 'detail-value';
+            return `<div class="${classes.join(' ')}"${titleAttr}><div class="detail-item__head"><span class="detail-label">${escapeHtml(header)}</span>${tag}</div><strong class="${valCls}">${escapeHtml(formatCell(header, val))}</strong></div>`;
         }
 
-        function renderGroupBlock(title, entries) {
+        function renderGroupBlock(title, entries, gridModifier = '', itemClassFn = null) {
             if (!entries.length) return '';
             const groupFlagged = entries.filter(([h]) => flaggedSet.has(h));
             const hasFlag = groupFlagged.length > 0;
@@ -452,42 +491,67 @@ document.addEventListener('DOMContentLoaded', () => {
             const badgeHtml = hasFlag
                 ? `<span class="detail-group__badge">${hasError ? 'Mismatch in this section' : 'Issue in this section'}</span>`
                 : '';
-            const items = entries.map(([header, val]) => renderDetailItem(header, val)).join('');
-            return `<div class="${groupCls}"><div class="detail-group__head"><div class="detail-group__title">${escapeHtml(title)}</div>${badgeHtml}</div><div class="details-grid">${items}</div></div>`;
+            const items = entries.map(([header, val]) => {
+                const extra = itemClassFn ? itemClassFn(header, val) : '';
+                return renderDetailItem(header, val, extra);
+            }).join('');
+            const gridCls = gridModifier ? `details-grid ${gridModifier}` : 'details-grid';
+            return `<div class="${groupCls}"><div class="detail-group__head"><div class="detail-group__title">${escapeHtml(title)}</div>${badgeHtml}</div><div class="${gridCls}">${items}</div></div>`;
         }
 
-        const groupDefs = [
-            {
-                title: 'Parties',
-                match: h => ['Bank Name', 'Unit Name', 'Vendor Name'].includes(h),
-            },
-            {
-                title: 'Contract & Dates',
-                match: h => ['Bank Deduction Date', 'LC Number', 'IWLC Number', 'LC Issue Date', 'Conversion Rate', 'No of Amendment', 'New Shipment Date', 'New Expiry Date'].includes(h)
-                    || h.startsWith('LC Value') || h.startsWith('IWLC Value') || h.startsWith('Bill Value') || h.startsWith('Value '),
-            },
-            {
-                title: 'Charges & Totals',
-                match: h => h.includes('Commission') || h.includes('Charge') || h.includes('Fee') || h.startsWith('Total Debited'),
-            },
-        ];
+        const totalHeaders = ['Total Debited', 'Total Debited (USD Equivalent)'];
+        const partyHeaders = ['Advice Type', 'Bank Name', 'Unit Name', 'Vendor Name'];
 
         const assigned = new Set();
-        const groupsHtml = groupDefs.map(group => {
-            const entries = Object.entries(values).filter(([header]) => {
-                if (group.match(header)) {
-                    assigned.add(header);
-                    return true;
-                }
-                return false;
-            });
-            return renderGroupBlock(group.title, entries);
-        }).join('');
+        const partyEntries = partyHeaders
+            .filter(h => Object.prototype.hasOwnProperty.call(values, h))
+            .map(h => { assigned.add(h); return [h, values[h]]; });
 
-        const remaining = Object.entries(values).filter(([header]) => !assigned.has(header));
-        const extraHtml = renderGroupBlock('Other Fields', remaining);
+        const chargeEntries = STANDARD_CHARGE_NAMES
+            .filter(h => Object.prototype.hasOwnProperty.call(values, h))
+            .map(h => { assigned.add(h); return [h, values[h]]; });
 
-        return groupsHtml + extraHtml;
+        const totalEntries = totalHeaders
+            .filter(h => Object.prototype.hasOwnProperty.call(values, h))
+            .map(h => { assigned.add(h); return [h, values[h]]; });
+
+        const contractEntries = Object.entries(values).filter(([header, val]) => {
+            if (assigned.has(header)) return false;
+            return val !== null && val !== undefined && val !== '';
+        });
+
+        const partiesHtml = renderGroupBlock('Document & Parties', partyEntries, 'details-grid--contract');
+        const contractHtml = renderGroupBlock('Contract & Dates', contractEntries, 'details-grid--contract');
+        const chargesHtml = renderGroupBlock(
+            'Standardized Charges · Missing charges default to 0.00',
+            chargeEntries,
+            'details-grid--charges',
+            (_h, val) => (Number(val) > 0 ? 'detail-item--active' : 'detail-item--zero')
+        );
+
+        // Totals & Validation Rule card strip (3 equal columns)
+        const vResult = record.validation_result || (record.data_check === 'verified' ? 'PASS' : 'REVIEW');
+        const ruleCls = vResult === 'PASS'
+            ? 'detail-item--rule-pass'
+            : (vResult === 'FAIL' ? 'detail-item--rule-fail' : 'detail-item--rule-review');
+        const calcTxt = record.calculated_total_bdt != null ? `BDT ${formatCurrency(record.calculated_total_bdt)}` : 'N/A';
+        const bankTxt = record.bank_total_bdt != null ? `BDT ${formatCurrency(record.bank_total_bdt)}` : 'N/A';
+        const diffTxt = record.difference_bdt != null ? `${record.difference_bdt >= 0 ? '+' : ''}${formatCurrency(record.difference_bdt)}` : 'N/A';
+        const ruleCard = `<div class="detail-item ${ruleCls}">
+            <div class="detail-item__head"><span class="detail-label">Validation Rule</span><span class="badge ${vResult === 'PASS' ? 'badge-success' : (vResult === 'FAIL' ? 'badge-danger' : 'badge-warning')}">${escapeHtml(vResult)}</span></div>
+            <strong class="detail-value font-mono">Diff: ${escapeHtml(diffTxt)} BDT</strong>
+            <span class="detail-sub">Calculated ${escapeHtml(calcTxt)} &minus; Bank ${escapeHtml(bankTxt)}</span>
+        </div>`;
+
+        const totalCards = totalEntries.map(([h, val]) => renderDetailItem(h, val, 'detail-item--total')).join('');
+        const totalsFlagged = totalEntries.some(([h]) => flaggedSet.has(h));
+        const totalsCls = totalsFlagged ? 'detail-group detail-group--flagged detail-group--error' : 'detail-group';
+        const totalsHtml = `<div class="${totalsCls}">
+            <div class="detail-group__head"><div class="detail-group__title">Totals &amp; Validation Summary (Only Total Converted to USD)</div>${totalsFlagged ? '<span class="detail-group__badge">Total mismatch</span>' : ''}</div>
+            <div class="details-grid details-grid--summary">${totalCards}${ruleCard}</div>
+        </div>`;
+
+        return partiesHtml + contractHtml + chargesHtml + totalsHtml;
     }
 
     function renderRecordsTable() {
@@ -514,7 +578,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const recordKey = getRecordKey(record);
             const expanded = expandedRecordKeys.has(recordKey);
             const isNew = newlyAddedKeys.has(recordKey);
-            const totalBdt = (record.values || {})['Total Debited (BDT)'];
+            const vals = record.values || {};
+            const totalBdt = vals['Total Debited'] ?? vals['Total Debited (BDT)'];
 
             const reviewDetails = record.data_check === 'needs_review'
                 ? `<div class="review-callout"><div class="review-callout__head"><span class="review-callout__badge">Review required</span><span class="review-callout__count">${(record.data_check_details || []).length} issue${(record.data_check_details || []).length === 1 ? '' : 's'}</span></div><ul>${(record.data_check_details || []).map(reason => `<li>${escapeHtml(reason)}</li>`).join('')}</ul></div>`
@@ -525,15 +590,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (record.data_check === 'needs_review') rowClasses.push('advice-row--review');
 
             return `<tr class="${rowClasses.join(' ')}">
-                <td data-label="Advice Type"><span class="advice-type">${escapeHtml(record.advice_type || '-')}</span></td>
-                <td data-label="Advice Date" class="font-mono">${escapeHtml(formatDisplayDate(record.advice_date))}</td>
-                <td data-label="Reference" class="font-mono">${escapeHtml(record.reference || '-')}</td>
-                <td data-label="Unit">${escapeHtml(record.unit_name || '-')}</td>
-                <td data-label="Beneficiary">${escapeHtml(record.vendor_name || '-')}</td>
-                <td data-label="Total Debited" class="num-cell">${escapeHtml(formatCurrency(totalBdt))}</td>
-                <td data-label="Data Check">${renderDataCheck(record)}</td>
+                <td data-label="Advice Type"><span class="advice-type" title="${escapeHtml(record.advice_type || '')}">${escapeHtml(record.advice_type || '-')}</span></td>
+                <td data-label="Advice Date" class="font-mono cell-nowrap">${escapeHtml(formatDisplayDate(record.advice_date))}</td>
+                <td data-label="Reference" class="font-mono"><span class="cell-ellipsis" title="${escapeHtml(record.reference || '')}">${escapeHtml(record.reference || '-')}</span></td>
+                <td data-label="Unit"><span class="cell-ellipsis" title="${escapeHtml(record.unit_name || '')}">${escapeHtml(record.unit_name || '-')}</span></td>
+                <td data-label="Beneficiary"><span class="cell-ellipsis" title="${escapeHtml(record.vendor_name || '')}">${escapeHtml(record.vendor_name || '-')}</span></td>
+                <td data-label="Total (BDT)" class="num-cell cell-nowrap">${escapeHtml(formatCurrency(totalBdt))}</td>
+                <td data-label="Check" class="text-center">${renderDataCheck(record)}</td>
                 <td data-label="Issue Found">${renderCompactIssue(record)}</td>
-                <td data-label="Details"><button type="button" class="details-toggle ep-btn ep-btn--ghost ep-btn--sm" aria-expanded="${expanded}" aria-controls="${detailsId}" data-details-id="${detailsId}" data-record-key="${escapeHtml(recordKey)}">${expanded ? 'View less' : 'View more'} <span aria-hidden="true">${expanded ? '-' : '+'}</span></button></td>
+                <td data-label="Details" class="text-right"><button type="button" class="details-toggle ep-btn ep-btn--ghost ep-btn--sm" aria-expanded="${expanded}" aria-controls="${detailsId}" data-details-id="${detailsId}" data-record-key="${escapeHtml(recordKey)}">${expanded ? 'Hide' : 'View'} <span aria-hidden="true">${expanded ? '−' : '+'}</span></button></td>
             </tr>
             <tr class="details-row" id="${detailsId}"${expanded ? '' : ' hidden'}>
                 <td colspan="9"><div class="record-details">${reviewDetails}${renderGroupedDetails(record)}</div></td>
@@ -598,13 +663,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             return `<tr>
-                <td><span class="badge ${badgeClass}">${escapeHtml(label)}</span></td>
-                <td>${renderDataCheck(item)}</td>
-                <td class="font-mono">${escapeHtml(item.filename || '-')}</td>
-                <td>${escapeHtml(item.sheet_name || item.document_type || '-')}</td>
-                <td class="font-mono text-muted" title="${escapeHtml(item.fingerprint || '')}">${escapeHtml(item.hash || '-')}</td>
-                <td class="font-mono text-muted" title="${escapeHtml(exactTime)}">${escapeHtml(relTime)}</td>
-                <td class="log-details-cell text-muted">${escapeHtml(summary)}</td>
+                <td data-label="Status"><span class="badge ${badgeClass}">${escapeHtml(label)}</span></td>
+                <td data-label="Check" class="text-center">${renderDataCheck(item)}</td>
+                <td data-label="File Name" class="font-mono"><span class="cell-ellipsis" title="${escapeHtml(item.filename || '')}">${escapeHtml(item.filename || '-')}</span></td>
+                <td data-label="Document Type"><span class="cell-ellipsis" title="${escapeHtml(item.sheet_name || item.document_type || '')}">${escapeHtml(item.sheet_name || item.document_type || '-')}</span></td>
+                <td data-label="SHA-256" class="font-mono text-muted cell-nowrap" title="${escapeHtml(item.fingerprint || '')}">${escapeHtml(item.hash || '-')}</td>
+                <td data-label="Processed" class="font-mono text-muted cell-nowrap" title="${escapeHtml(exactTime)}">${escapeHtml(relTime)}</td>
+                <td data-label="Summary / Error" class="log-details-cell text-muted">${escapeHtml(summary)}</td>
             </tr>`;
         }).join('');
     }
@@ -903,14 +968,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (kpiCardVerified) {
         kpiCardVerified.addEventListener('click', () => {
-            filterCheck = filterCheck === 'verified' ? 'ALL' : 'verified';
+            filterCheck = filterCheck === 'PASS' ? 'ALL' : 'PASS';
             activateTab('tab-records');
             renderRecordsTable();
         });
     }
     if (kpiCardReview) {
         kpiCardReview.addEventListener('click', () => {
-            filterCheck = filterCheck === 'needs_review' ? 'ALL' : 'needs_review';
+            filterCheck = filterCheck === 'NEEDS_REVIEW' ? 'ALL' : 'NEEDS_REVIEW';
             activateTab('tab-records');
             renderRecordsTable();
         });
@@ -1009,8 +1074,8 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             button.setAttribute('aria-expanded', String(!expanded));
             button.innerHTML = expanded
-                ? 'View more <span aria-hidden="true">+</span>'
-                : 'View less <span aria-hidden="true">-</span>';
+                ? 'View <span aria-hidden="true">+</span>'
+                : 'Hide <span aria-hidden="true">−</span>';
             row.hidden = expanded;
         });
     }

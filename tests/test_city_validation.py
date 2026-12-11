@@ -1,6 +1,6 @@
 import unittest
 
-from engine.validation import validate_city_record
+from engine.validation import analyze_city_record, validate_city_record
 
 
 class CityAdviceValidationTests(unittest.TestCase):
@@ -19,6 +19,7 @@ class CityAdviceValidationTests(unittest.TestCase):
         }
 
         self.assertEqual(validate_city_record(record), {"status": "verified", "issues": []})
+        self.assertEqual(analyze_city_record(record)["validation_result"], "PASS")
 
     def test_flags_charge_and_conversion_mismatches(self):
         record = {
@@ -35,12 +36,14 @@ class CityAdviceValidationTests(unittest.TestCase):
         }
 
         result = validate_city_record(record)
+        analysis = analyze_city_record(record)
 
         self.assertEqual(result["status"], "needs_review")
+        self.assertEqual(analysis["validation_result"], "FAIL")
         self.assertEqual(len(result["issues"]), 2)
         self.assertEqual(
             result["issues"][0],
-            "Total Debited: expected BDT 750.00; document BDT 800.00; mismatch +50.00 BDT.",
+            "Total Debited: calculated BDT 750.00; bank total BDT 800.00; difference -50.00 BDT (FAIL).",
         )
 
     def test_reports_the_bank_fx_mismatch_with_both_values_and_difference(self):

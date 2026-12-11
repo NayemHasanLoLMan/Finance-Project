@@ -90,6 +90,9 @@ def parse_date(date_val: Any) -> Optional[datetime]:
                 return datetime.strptime(date_val.strip(), fmt)
             except ValueError:
                 pass
+        iso = _parse_date_flexible(date_val)
+        if iso:
+            return datetime.strptime(iso, "%Y-%m-%d")
     return None
 
 
