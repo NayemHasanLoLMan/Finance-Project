@@ -38,6 +38,12 @@ from engine.config import (
 from engine.dedup import load_registry
 from engine.excel_sync import convert_bdt_to_usd, record_to_sheet_row
 from engine.records import load_records
+from engine.sharepoint import (
+    SharePointAPIError,
+    SharePointConfigurationError,
+    SharePointError,
+    SharePointGraphClient,
+)
 from engine.utils import parse_date
 from engine.validation import analyze_city_record
 from engine.watcher import scan_and_process
@@ -46,6 +52,7 @@ from parsers.city import classify_city_advice
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per request
+MAX_CONCURRENT_REQUESTS = max(4, int(os.getenv("DASHBOARD_MAX_WORKERS", "16")))
 
 
 def parse_multipart_form(
@@ -88,6 +95,7 @@ _cache_lock = threading.Lock()
 _records_cache: Dict[str, Any] = {"key": None, "payload": None, "etag": None}
 _stats_cache: Dict[str, Any] = {"key": None, "payload": None}
 _registry_cache: Dict[str, Any] = {"key": None, "payload": None, "etag": None}
+_sharepoint_client = SharePointGraphClient()
 
 
 def _file_stamp(path: Path) -> Optional[Tuple[int, int]]:
@@ -237,6 +245,23 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
             self.handle_api_registry()
         elif path == "/api/download":
             self.handle_api_download()
+        elif path == "/api/sharepoint/status":
+            self.send_json({
+                "configured": _sharepoint_client.configured,
+                "verification_endpoint": "/api/sharepoint/test",
+            })
+        elif path == "/api/sharepoint/site":
+            self.handle_api_sharepoint("site")
+        elif path == "/api/sharepoint/columns":
+            self.handle_api_sharepoint("columns")
+        elif path == "/api/sharepoint/items":
+            stored = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("stored", ["0"])[0]
+            self.handle_api_sharepoint("stored_items" if stored.casefold() in ("1", "true", "yes") else "items")
+        elif path.startswith("/api/sharepoint/items/"):
+            item_id = urllib.parse.unquote(path.rsplit("/", 1)[-1])
+            self.handle_api_sharepoint("item", item_id)
+        elif path == "/api/sharepoint/test":
+            self.handle_api_sharepoint("test")
         else:
             self.send_error(404, "Endpoint not found")
 
@@ -457,6 +482,36 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def handle_api_sharepoint(self, operation: str, item_id: Optional[str] = None) -> None:
+        client = _sharepoint_client
+        try:
+            if operation == "site":
+                result = client.get_site()
+            elif operation == "columns":
+                result = {"columns": client.get_list_columns()}
+            elif operation == "items":
+                result = {"items": client.get_list_items()}
+            elif operation == "stored_items":
+                result = {"items": client.get_stored_items()}
+            elif operation == "item":
+                result = client.get_item(item_id or "")
+            else:
+                result = client.test_connection()
+            self.send_json(result)
+        except SharePointConfigurationError as exc:
+            self.send_json({"error": str(exc)}, status=503)
+        except SharePointAPIError as exc:
+            log(f"[SHAREPOINT API ERROR] HTTP {exc.status_code}: {exc}")
+            self.send_json(
+                {"error": str(exc), "upstream_status": exc.status_code, "code": exc.code},
+                status=502,
+            )
+        except SharePointError as exc:
+            log(f"[SHAREPOINT ERROR] {exc}")
+            self.send_json({"error": str(exc)}, status=502)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, status=400)
+
     def handle_api_upload(self) -> None:
         content_type = self.headers.get("Content-Type", "")
         if not content_type.lower().startswith("multipart/form-data"):
@@ -550,18 +605,33 @@ class MonitoringDashboardHandler(BaseHTTPRequestHandler):
 
 
 class _ExclusiveHTTPServer(ThreadingHTTPServer):
-    # Prevent Windows SO_REUSEADDR from letting two dashboard processes share port 5000.
+    # Bound request threads so concurrent uploads and API responses cannot exhaust memory.
     allow_reuse_address = False
+    request_queue_size = 128
+    daemon_threads = True
+    block_on_close = False
+
+    def __init__(self, server_address, request_handler, max_workers=MAX_CONCURRENT_REQUESTS):
+        self._request_slots = threading.BoundedSemaphore(max_workers)
+        super().__init__(server_address, request_handler)
+
+    def process_request(self, request, client_address):
+        self._request_slots.acquire()
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
 
 
 def run_server(host: str = "0.0.0.0", port: int = 5000) -> None:
-    address = (host, port)
-    try:
-        httpd = _ExclusiveHTTPServer(address, MonitoringDashboardHandler)
-    except OSError:
-        port += 1
-        address = (host, port)
-        httpd = _ExclusiveHTTPServer(address, MonitoringDashboardHandler)
+    httpd = _ExclusiveHTTPServer((host, port), MonitoringDashboardHandler)
 
     stop_event = threading.Event()
     sync_thread = threading.Thread(
@@ -576,6 +646,8 @@ def run_server(host: str = "0.0.0.0", port: int = 5000) -> None:
     print("   CITY BANK PLC — AUTO-SYNC PIPELINE & MONITORING DASHBOARD   ")
     print("=" * 72)
     print(f" Dashboard URL : http://localhost:{port}")
+    print(f" Network URL   : http://<server-ip>:{port}")
+    print(f" Request limit : {MAX_CONCURRENT_REQUESTS} concurrent clients")
     print(f" Auto-sync     : every {POLL_INTERVAL:g} seconds")
     print(f" Input folder  : {INPUT_DIR / 'CITY'}")
     print(f" Master Excel  : {TARGET_EXCEL}")

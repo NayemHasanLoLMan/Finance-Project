@@ -1,0 +1,32 @@
+services:
+  finance-dashboard:
+    build: .
+    image: finance-project-dashboard:local
+    container_name: finance-project-dashboard
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${PORT:-5000}:5000"
+    environment:
+      PORT: "5000"
+      DASHBOARD_MAX_WORKERS: ${DASHBOARD_MAX_WORKERS:-8}
+      POLL_INTERVAL: ${POLL_INTERVAL:-3.0}
+      INPUT_DIR: /app/inputs
+      OUTPUT_JSON: /app/data/records.json
+      REGISTRY_PATH: /app/data/registry.json
+      DB_PATH: /app/data/trade_advices.db
+      TARGET_EXCEL: /app/outputs/City_Bank_Advice_Summary.xlsx
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID:-864579c5-ec27-403b-a200-aa65bba01223}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-60623847-db5e-43e3-b2b3-78d493e52a08}
+      AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
+      SHAREPOINT_SITE_ID: ${SHAREPOINT_SITE_ID:-epicdesignersltd.sharepoint.com,e38cb898-fdb6-4827-8ea5-638002d2482e,f570c693-58f6-40c3-a0af-a5b81eb7cae8}
+      SHAREPOINT_LIST_ID: ${SHAREPOINT_LIST_ID:-bdbb2459-4145-45f3-882c-22572b8fc8e0}
+    volumes:
+      - ./inputs:/app/inputs
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+    mem_limit: 1g
+    cpus: 2.0
+    security_opt:
+      - no-new-privileges:true
+

@@ -267,16 +267,20 @@ class CityAdviceWorkbookTests(unittest.TestCase):
             ws = wb.active
             ws.title = MASTER_SHEET_NAME
             new_charges = {"Export bill commission", "AIT", "Central fund for RMG", "Postage charge"}
-            old_headers = [h for h in CITY_SHEET_HEADERS[MASTER_SHEET_NAME] if h not in new_charges]
+            old_headers = [
+                h for h in CITY_SHEET_HEADERS[MASTER_SHEET_NAME]
+                if h not in new_charges | {"Currency"}
+            ]
             for col, h in enumerate(old_headers, 1):
                 ws.cell(1, col, h)
             ws.cell(2, 1, "LC Acceptance")
             ws.cell(2, 2, "CITY BANK PLC.")
             ws.cell(2, 3, "2026-09-23")
             ws.cell(2, 6, "PREV-LC-1")
+            ws.cell(2, old_headers.index("LC opening commission") + 1, 75.0)
             ws.cell(2, 9, 123.55)
             ws.cell(2, 11, 500.0)
-            ws.cell(2, old_headers.index("Total Debited") + 1, "=SUM(R2:AA2)")
+            ws.cell(2, old_headers.index("Total Debited") + 1, "=SUM(Q2:Z2)")
             ws.cell(
                 2,
                 old_headers.index("Total Debited (USD Equivalent)") + 1,
@@ -291,7 +295,67 @@ class CityAdviceWorkbookTests(unittest.TestCase):
             headers = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
             self.assertEqual(headers, CITY_SHEET_HEADERS[MASTER_SHEET_NAME])
             self.assertEqual(ws["F2"].value, "PREV-LC-1")
+            self.assertEqual(ws["R2"].value, 75.0)  # Existing LC opening commission remains in its column.
+            self.assertIsNone(ws["Q2"].value)  # Historical currency is unknown when no source record is supplied.
             self.assertEqual(ws[f'{CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["AIT"]}2'].value, 0.0)
+            total_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited"]
+            usd_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited (USD Equivalent)"]
+            self.assertEqual(ws[f"{total_col}2"].value, "=SUM(R2:AE2)")
+            self.assertEqual(
+                ws[f"{usd_col}2"].value,
+                f'=IF(OR({total_col}2="",I2=""),"",IFERROR(ROUND({total_col}2/I2,2),""))',
+            )
+            wb.close()
+
+    def test_migration_backfills_new_columns_from_matching_records(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "old_intake.xlsx"
+            record = sample_records()[0]
+            record["currency"] = "USD"
+            record["details"]["standardized_charges"] = {
+                "Export bill commission": 18.5,
+                "AIT": 2.0,
+            }
+            row = record_to_sheet_row(record)
+            missing_headers = {
+                "Currency",
+                "Export bill commission",
+                "AIT",
+                "Central fund for RMG",
+                "Postage charge",
+            }
+            old_headers = [
+                header for header in CITY_SHEET_HEADERS[MASTER_SHEET_NAME]
+                if header not in missing_headers
+            ]
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = MASTER_SHEET_NAME
+            for column, header in enumerate(old_headers, 1):
+                ws.cell(1, column, header)
+                ws.cell(2, column, row.get(header))
+            ws.cell(2, old_headers.index("Total Debited") + 1, "=SUM(Q2:Z2)")
+            ws.cell(
+                2,
+                old_headers.index("Total Debited (USD Equivalent)") + 1,
+                '=IF(OR(AB2="",I2=""),"",IFERROR(ROUND(AB2/I2,2),""))',
+            )
+            wb.save(target)
+            wb.close()
+
+            sync_records_to_excel([record], target)
+            wb = openpyxl.load_workbook(target, data_only=False)
+            ws = wb[MASTER_SHEET_NAME]
+            self.assertEqual(ws["Q2"].value, "USD")
+            self.assertEqual(
+                ws[f'{CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["LC opening commission"]}2'].value,
+                0.0,
+            )
+            self.assertEqual(
+                ws[f'{CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Export bill commission"]}2'].value,
+                18.5,
+            )
+            self.assertEqual(ws[f'{CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["AIT"]}2'].value, 2.0)
             total_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited"]
             usd_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited (USD Equivalent)"]
             self.assertEqual(ws[f"{total_col}2"].value, "=SUM(R2:AE2)")

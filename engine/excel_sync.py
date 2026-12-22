@@ -219,26 +219,47 @@ def _migrate_legacy_header_names(
 def _migrate_missing_charge_columns(
     sheet: openpyxl.worksheet.worksheet.Worksheet,
     sheet_name: str,
+    records: Optional[List[Dict[str, Any]]] = None,
 ) -> bool:
-    """Insert newly added standard charge columns before Total Debited on existing workbooks."""
+    """Insert known missing template columns without moving existing values out of their fields."""
     headers = [
         cell.value
         for cell in sheet[1]
         if cell.value is not None and str(cell.value).strip()
     ]
+    header_positions = [
+        index
+        for index, cell in enumerate(sheet[1], 1)
+        if cell.value is not None and str(cell.value).strip()
+    ]
+    if header_positions != list(range(1, len(headers) + 1)):
+        return False
+
     for target_headers in (CITY_SHEET_HEADERS[sheet_name], CITY_LEGACY_SHEET_HEADERS[sheet_name]):
         if headers == target_headers:
             return False
-        if "Total Debited" not in headers:
+        missing = [
+            (index, header)
+            for index, header in enumerate(target_headers, 1)
+            if header not in headers
+        ]
+        allowed_missing_headers = set(STANDARD_CHARGE_NAMES) | {"Currency"}
+        if not missing or not all(header in allowed_missing_headers for _, header in missing):
             continue
-        missing = [h for h in target_headers if h not in headers]
-        if not missing or not all(h in STANDARD_CHARGE_NAMES for h in missing):
-            continue
-        if [h for h in target_headers if h not in missing] != headers:
+        missing_names = {header for _, header in missing}
+        if [header for header in target_headers if header not in missing_names] != headers:
             continue
 
-        insert_at = headers.index("Total Debited") + 1
-        sheet.insert_cols(insert_at, amount=len(missing))
+        record_rows: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+        for record in records or []:
+            if _advice_type_for_record(record) is None:
+                continue
+            row = record_to_sheet_row(record, sheet_name)
+            record_rows[_fingerprint(sheet_name, row)] = row
+
+        # Insert from left to right so earlier insertions account for later template indices.
+        for index, _header in missing:
+            sheet.insert_cols(index, amount=1)
 
         width_by_header = {h: w for _, h, w in CITY_SHEET_COLUMNS[sheet_name]}
         for idx, header in enumerate(target_headers, 1):
@@ -253,7 +274,6 @@ def _migrate_missing_charge_columns(
         sheet.row_dimensions[1].height = 28.0
 
         columns = {header: idx for idx, header in enumerate(target_headers, 1)}
-        total_col = columns["Total Debited"]
         for row_index in range(2, last_data_row(sheet) + 1):
             row_fill = sheet.cell(row_index, 1).fill
             copy_fill = (
@@ -265,12 +285,17 @@ def _migrate_missing_charge_columns(
                 if row_fill and row_fill.fill_type == "solid"
                 else None
             )
-            for offset, charge_header in enumerate(missing):
-                new_cell = sheet.cell(row_index, insert_at + offset)
-                _write_cell(new_cell, charge_header, 0.0)
+            row = {header: sheet.cell(row_index, col).value for header, col in columns.items()}
+            row_data = record_rows.get(_fingerprint(sheet_name, row), {})
+            for column_index, header in missing:
+                new_cell = sheet.cell(row_index, column_index)
+                default_value = row_data.get(header)
+                if header in STANDARD_CHARGE_NAMES and default_value is None:
+                    default_value = 0.0
+                _write_cell(new_cell, header, default_value)
                 if copy_fill is not None:
                     new_cell.fill = copy_fill
-            tot_cell = sheet.cell(row_index, total_col)
+            tot_cell = sheet.cell(row_index, columns["Total Debited"])
             if isinstance(tot_cell.value, str) and tot_cell.value.startswith("="):
                 tot_cell.value = total_debited_formula(sheet_name, columns, row_index)
             for usd_header in CITY_USD_EQUIVALENT_COLUMNS[sheet_name]:
@@ -481,7 +506,7 @@ def sync_records_to_excel(
         else:
             if _migrate_legacy_header_names(wb[sheet_name], sheet_name):
                 dirty = True
-            if _migrate_missing_charge_columns(wb[sheet_name], sheet_name):
+            if _migrate_missing_charge_columns(wb[sheet_name], sheet_name, records):
                 dirty = True
             if _migrate_usd_equivalent_columns(wb[sheet_name], sheet_name):
                 dirty = True

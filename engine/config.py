@@ -228,7 +228,7 @@ LEGACY_HEADER_RENAMES["Total Debited (BDT)"] = "Total Debited"
 
 
 def total_debited_formula(sheet_name: str, columns: Dict[str, int], row_index: int) -> str:
-    """Build the Excel SUM formula for Total Debited across all 10 standard charge columns."""
+    """Build the Excel SUM formula for Total Debited across all standard charge columns."""
     indices = [columns[header] for header in CITY_TOTAL_COMPONENTS[sheet_name]]
     if len(indices) > 1 and indices == list(range(indices[0], indices[-1] + 1)):
         return f"=SUM({get_column_letter(indices[0])}{row_index}:{get_column_letter(indices[-1])}{row_index})"
