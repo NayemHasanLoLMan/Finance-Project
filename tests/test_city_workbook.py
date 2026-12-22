@@ -131,6 +131,24 @@ def sample_records():
             ],
             "total_debited": {"currency": "BDT", "amount": 1500.0},
         },
+        {
+            "document_type": "EXPORT PROCEEDS REALIZATION ADVICE",
+            "sheet_name": "Export Proceeds Realization",
+            "bank_name": "CITY BANK PLC.",
+            "bank_deduction_date": "2026-11-19",
+            "unit_name": "TEST UNIT",
+            "vendor_name": "TEST BUYER",
+            "details": {
+                "lc_number": "000007",
+                "bill_value": {"USD": 16793.54},
+                "conversion_rate": 123.6,
+            },
+            "charges": [
+                {"description": "AIT (0.83% of Proceed)", "standard_name": "AIT", "currency": "BDT", "amount": 17197.70},
+                {"description": "Commission on Export Bills", "standard_name": "Export bill commission", "currency": "BDT", "amount": 500.0},
+            ],
+            "total_debited": {"currency": "BDT", "amount": 17697.70},
+        },
     ]
 
 
@@ -155,7 +173,7 @@ class CityAdviceWorkbookTests(unittest.TestCase):
         self.assertIsNone(classify_city_advice("OTHER ADVICE", {}, []))
 
     def test_calculates_only_total_debited_as_usd_equivalent(self):
-        acceptance, amendment, iwlc, iwlc_amd, issuance, shgt = sample_records()
+        acceptance, amendment, iwlc, iwlc_amd, issuance, shgt, export_real = sample_records()
 
         acceptance_row = record_to_sheet_row(acceptance)
         amendment_row = record_to_sheet_row(amendment)
@@ -163,6 +181,7 @@ class CityAdviceWorkbookTests(unittest.TestCase):
         iwlc_amd_row = record_to_sheet_row(iwlc_amd)
         issuance_row = record_to_sheet_row(issuance)
         shgt_row = record_to_sheet_row(shgt)
+        export_real_row = record_to_sheet_row(export_real)
 
         self.assertEqual(acceptance_row["Advice Type"], "LC Acceptance")
         self.assertIsNone(acceptance_row["No of Amendment"])
@@ -186,6 +205,11 @@ class CityAdviceWorkbookTests(unittest.TestCase):
         self.assertEqual(issuance_row["Total Debited (USD Equivalent)"], 12.17)
         self.assertEqual(shgt_row["Shipping guarantee charge"], 1500.0)
         self.assertEqual(shgt_row["Total Debited (USD Equivalent)"], 12.17)
+        self.assertEqual(export_real_row["Advice Type"], "Export Proceeds Realization")
+        self.assertEqual(export_real_row["AIT"], 17197.70)
+        self.assertEqual(export_real_row["Export bill commission"], 500.0)
+        self.assertEqual(export_real_row["Postage charge"], 0.0)
+        self.assertEqual(export_real_row["Total Debited (USD Equivalent)"], 143.19)
         # No (BDT) suffix on charge columns and no individual charge USD Equivalent columns
         self.assertNotIn("Acceptance commission (BDT)", acceptance_row)
         self.assertNotIn("Acceptance commission (USD Equivalent)", acceptance_row)
@@ -204,8 +228,8 @@ class CityAdviceWorkbookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir) / "summary.xlsx"
             records = sample_records()
-            self.assertEqual(sync_records_to_excel(records, target), (6, 0))
-            self.assertEqual(sync_records_to_excel(records, target), (0, 6))
+            self.assertEqual(sync_records_to_excel(records, target), (7, 0))
+            self.assertEqual(sync_records_to_excel(records, target), (0, 7))
 
             wb = openpyxl.load_workbook(target, data_only=False)
             self.assertEqual(wb.sheetnames, [MASTER_SHEET_NAME])
@@ -216,7 +240,7 @@ class CityAdviceWorkbookTests(unittest.TestCase):
                 [ws.cell(1, col).value for col in range(1, len(headers) + 1)],
                 headers,
             )
-            self.assertEqual(ws.max_row, 7)
+            self.assertEqual(ws.max_row, 8)
             self.assertEqual(ws["A2"].value, "LC Acceptance")
             self.assertEqual(ws["F2"].value, "000001")
             self.assertIsNone(ws["L2"].value)  # No of Amendment empty for LC Acceptance
@@ -225,13 +249,55 @@ class CityAdviceWorkbookTests(unittest.TestCase):
             self.assertEqual(ws["A5"].value, "IWLC Amendment")
             self.assertEqual(ws["A6"].value, "LC Issuance")
             self.assertEqual(ws["A7"].value, "Shipping Guarantee")
+            self.assertEqual(ws["A8"].value, "Export Proceeds Realization")
             total_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited"]
             usd_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited (USD Equivalent)"]
             rate_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Conversion Rate"]
-            self.assertEqual(ws[f"{total_col}2"].value, "=SUM(Q2:Z2)")
+            self.assertEqual(ws[f"{total_col}2"].value, "=SUM(R2:AE2)")
             self.assertEqual(
                 ws[f"{usd_col}2"].value,
                 f'=IF(OR({total_col}2="",{rate_col}2=""),"",IFERROR(ROUND({total_col}2/{rate_col}2,2),""))',
+            )
+            wb.close()
+
+    def test_migrates_previous_charge_template_without_losing_rows(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "old_charges.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = MASTER_SHEET_NAME
+            new_charges = {"Export bill commission", "AIT", "Central fund for RMG", "Postage charge"}
+            old_headers = [h for h in CITY_SHEET_HEADERS[MASTER_SHEET_NAME] if h not in new_charges]
+            for col, h in enumerate(old_headers, 1):
+                ws.cell(1, col, h)
+            ws.cell(2, 1, "LC Acceptance")
+            ws.cell(2, 2, "CITY BANK PLC.")
+            ws.cell(2, 3, "2026-09-23")
+            ws.cell(2, 6, "PREV-LC-1")
+            ws.cell(2, 9, 123.55)
+            ws.cell(2, 11, 500.0)
+            ws.cell(2, old_headers.index("Total Debited") + 1, "=SUM(R2:AA2)")
+            ws.cell(
+                2,
+                old_headers.index("Total Debited (USD Equivalent)") + 1,
+                '=IF(OR(AB2="",I2=""),"",IFERROR(ROUND(AB2/I2,2),""))',
+            )
+            wb.save(target)
+            wb.close()
+
+            sync_records_to_excel([], target)
+            wb = openpyxl.load_workbook(target, data_only=False)
+            ws = wb[MASTER_SHEET_NAME]
+            headers = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
+            self.assertEqual(headers, CITY_SHEET_HEADERS[MASTER_SHEET_NAME])
+            self.assertEqual(ws["F2"].value, "PREV-LC-1")
+            self.assertEqual(ws[f'{CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["AIT"]}2'].value, 0.0)
+            total_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited"]
+            usd_col = CITY_SHEET_COLUMN_LETTERS[MASTER_SHEET_NAME]["Total Debited (USD Equivalent)"]
+            self.assertEqual(ws[f"{total_col}2"].value, "=SUM(R2:AE2)")
+            self.assertEqual(
+                ws[f"{usd_col}2"].value,
+                f'=IF(OR({total_col}2="",I2=""),"",IFERROR(ROUND({total_col}2/I2,2),""))',
             )
             wb.close()
 

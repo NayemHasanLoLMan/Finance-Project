@@ -157,6 +157,10 @@ document.addEventListener('DOMContentLoaded', () => {
         'Stamp duty',
         'Contract registration fee',
         'Certificate charge',
+        'Export bill commission',
+        'AIT',
+        'Central fund for RMG',
+        'Postage charge',
     ];
     const CURRENCY_FIELD_SET = new Set([...STANDARD_CHARGE_NAMES, 'Total Debited']);
 
@@ -341,6 +345,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 vb = Number(vbObj['Total Debited'] ?? vbObj['Total Debited (BDT)'] ?? -Infinity);
                 return (va - vb) * dirMult;
             }
+            if (sortField === 'currency') {
+                va = String((a.values || {})['Currency'] || 'BDT').toLowerCase();
+                vb = String((b.values || {})['Currency'] || 'BDT').toLowerCase();
+                if (va < vb) return -1 * dirMult;
+                if (va > vb) return 1 * dirMult;
+                return 0;
+            }
             va = String(a[sortField] || '').toLowerCase();
             vb = String(b[sortField] || '').toLowerCase();
             if (va < vb) return -1 * dirMult;
@@ -359,9 +370,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
         filtered.forEach(rec => {
             const values = rec.values || {};
+            const curr = String(values['Currency'] || 'BDT').toUpperCase();
             const bdt = Number(values['Total Debited'] ?? values['Total Debited (BDT)']);
             const usd = Number(values['Total Debited (USD Equivalent)']);
-            if (Number.isFinite(bdt)) {
+            if (curr === 'BDT' && Number.isFinite(bdt)) {
                 totalBdt += bdt;
                 byType.set(rec.advice_type, (byType.get(rec.advice_type) || 0) + bdt);
             }
@@ -522,8 +534,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const partiesHtml = renderGroupBlock('Document & Parties', partyEntries, 'details-grid--contract');
         const contractHtml = renderGroupBlock('Contract & Dates', contractEntries, 'details-grid--contract');
+        const curr = String(values['Currency'] || 'BDT').toUpperCase();
         const chargesHtml = renderGroupBlock(
-            'Standardized Charges · Missing charges default to 0.00',
+            `Standardized Charges (${curr}) · Missing charges default to 0.00`,
             chargeEntries,
             'details-grid--charges',
             (_h, val) => (Number(val) > 0 ? 'detail-item--active' : 'detail-item--zero')
@@ -534,12 +547,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const ruleCls = vResult === 'PASS'
             ? 'detail-item--rule-pass'
             : (vResult === 'FAIL' ? 'detail-item--rule-fail' : 'detail-item--rule-review');
-        const calcTxt = record.calculated_total_bdt != null ? `BDT ${formatCurrency(record.calculated_total_bdt)}` : 'N/A';
-        const bankTxt = record.bank_total_bdt != null ? `BDT ${formatCurrency(record.bank_total_bdt)}` : 'N/A';
+        const calcTxt = record.calculated_total_bdt != null ? `${curr} ${formatCurrency(record.calculated_total_bdt)}` : 'N/A';
+        const bankTxt = record.bank_total_bdt != null ? `${curr} ${formatCurrency(record.bank_total_bdt)}` : 'N/A';
         const diffTxt = record.difference_bdt != null ? `${record.difference_bdt >= 0 ? '+' : ''}${formatCurrency(record.difference_bdt)}` : 'N/A';
         const ruleCard = `<div class="detail-item ${ruleCls}">
             <div class="detail-item__head"><span class="detail-label">Validation Rule</span><span class="badge ${vResult === 'PASS' ? 'badge-success' : (vResult === 'FAIL' ? 'badge-danger' : 'badge-warning')}">${escapeHtml(vResult)}</span></div>
-            <strong class="detail-value font-mono">Diff: ${escapeHtml(diffTxt)} BDT</strong>
+            <strong class="detail-value font-mono">Diff: ${escapeHtml(diffTxt)} ${escapeHtml(curr)}</strong>
             <span class="detail-sub">Calculated ${escapeHtml(calcTxt)} &minus; Bank ${escapeHtml(bankTxt)}</span>
         </div>`;
 
@@ -569,7 +582,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const emptyHtml = hasSearchOrFilter
                 ? '<div class="empty-state"><div class="empty-state__title">No matching advice records</div><div class="empty-state__desc">Try clearing your search or adjusting the type and check filters.</div></div>'
                 : '<div class="empty-state"><div class="empty-state__title">No advice records available yet</div><div class="empty-state__desc">Drop City Bank advice PDFs into <code>inputs/CITY/</code> &mdash; they will appear here within a few seconds.</div></div>';
-            recordsTbody.innerHTML = `<tr><td colspan="9">${emptyHtml}</td></tr>`;
+            recordsTbody.innerHTML = `<tr><td colspan="10">${emptyHtml}</td></tr>`;
             return;
         }
 
@@ -579,7 +592,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const expanded = expandedRecordKeys.has(recordKey);
             const isNew = newlyAddedKeys.has(recordKey);
             const vals = record.values || {};
-            const totalBdt = vals['Total Debited'] ?? vals['Total Debited (BDT)'];
+            const totalAmt = vals['Total Debited'] ?? vals['Total Debited (BDT)'];
+            const rowCurr = String(vals['Currency'] || 'BDT').toUpperCase();
+            const currBadgeCls = rowCurr === 'USD' ? 'badge-success' : 'badge-neutral';
+            const totalDisplay = totalAmt != null && totalAmt !== '' ? formatCurrency(totalAmt) : '-';
 
             const reviewDetails = record.data_check === 'needs_review'
                 ? `<div class="review-callout"><div class="review-callout__head"><span class="review-callout__badge">Review required</span><span class="review-callout__count">${(record.data_check_details || []).length} issue${(record.data_check_details || []).length === 1 ? '' : 's'}</span></div><ul>${(record.data_check_details || []).map(reason => `<li>${escapeHtml(reason)}</li>`).join('')}</ul></div>`
@@ -595,13 +611,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td data-label="Reference" class="font-mono"><span class="cell-ellipsis" title="${escapeHtml(record.reference || '')}">${escapeHtml(record.reference || '-')}</span></td>
                 <td data-label="Unit"><span class="cell-ellipsis" title="${escapeHtml(record.unit_name || '')}">${escapeHtml(record.unit_name || '-')}</span></td>
                 <td data-label="Beneficiary"><span class="cell-ellipsis" title="${escapeHtml(record.vendor_name || '')}">${escapeHtml(record.vendor_name || '-')}</span></td>
-                <td data-label="Total (BDT)" class="num-cell cell-nowrap">${escapeHtml(formatCurrency(totalBdt))}</td>
+                <td data-label="Currency" class="text-center"><span class="badge ${currBadgeCls}">${escapeHtml(rowCurr)}</span></td>
+                <td data-label="Total" class="num-cell cell-nowrap">${escapeHtml(totalDisplay)}</td>
                 <td data-label="Check" class="text-center">${renderDataCheck(record)}</td>
                 <td data-label="Issue Found">${renderCompactIssue(record)}</td>
                 <td data-label="Details" class="text-right"><button type="button" class="details-toggle ep-btn ep-btn--ghost ep-btn--sm" aria-expanded="${expanded}" aria-controls="${detailsId}" data-details-id="${detailsId}" data-record-key="${escapeHtml(recordKey)}">${expanded ? 'Hide' : 'View'} <span aria-hidden="true">${expanded ? '−' : '+'}</span></button></td>
             </tr>
             <tr class="details-row" id="${detailsId}"${expanded ? '' : ' hidden'}>
-                <td colspan="9"><div class="record-details">${reviewDetails}${renderGroupedDetails(record)}</div></td>
+                <td colspan="10"><div class="record-details">${reviewDetails}${renderGroupedDetails(record)}</div></td>
             </tr>`;
         }).join('');
     }
@@ -757,7 +774,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (adviceRecords.length > 0) {
                 if (staleNotice) staleNotice.hidden = false;
             } else if (recordsTbody) {
-                recordsTbody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-danger">Unable to load workbook records.</td></tr>';
+                recordsTbody.innerHTML = '<tr><td colspan="10" class="text-center py-4 text-danger">Unable to load workbook records.</td></tr>';
             }
             throw error;
         } finally {

@@ -60,6 +60,7 @@ ADVICE_TYPES: Tuple[str, ...] = (
     "IWLC Amendment",
     "LC Issuance",
     "Shipping Guarantee",
+    "Export Proceeds Realization",
 )
 
 # Standard Charge Item Normalization (PDF charge label -> Standard charge item name)
@@ -74,6 +75,10 @@ STANDARD_CHARGE_NAMES: Tuple[str, ...] = (
     "Stamp duty",
     "Contract registration fee",
     "Certificate charge",
+    "Export bill commission",
+    "AIT",
+    "Central fund for RMG",
+    "Postage charge",
 )
 
 CHARGE_NAME_NORMALIZATION: Dict[str, str] = {
@@ -96,6 +101,12 @@ CHARGE_NAME_NORMALIZATION: Dict[str, str] = {
     "stamp duty": "Stamp duty",
     "contract registration fee": "Contract registration fee",
     "certificate charge": "Certificate charge",
+    "commission on export bills": "Export bill commission",
+    "export bill commission": "Export bill commission",
+    "ait": "AIT",
+    "central fund for rmg": "Central fund for RMG",
+    "postage charge (local)": "Postage charge",
+    "postage charge": "Postage charge",
 }
 
 
@@ -104,7 +115,16 @@ def normalize_charge_name(raw_name: str) -> str:
     cleaned = " ".join(str(raw_name or "").strip().split())
     if not cleaned:
         return ""
-    return CHARGE_NAME_NORMALIZATION.get(cleaned.casefold(), cleaned)
+    lowered = cleaned.casefold()
+    if lowered in CHARGE_NAME_NORMALIZATION:
+        return CHARGE_NAME_NORMALIZATION[lowered]
+    if lowered.startswith("ait ("):
+        return "AIT"
+    if lowered.startswith("central fund for rmg"):
+        return "Central fund for RMG"
+    if lowered.startswith("postage charge"):
+        return "Postage charge"
+    return cleaned
 
 
 # Single Consolidated Master Excel Sheet
@@ -122,6 +142,10 @@ STANDARD_CHARGE_COLUMNS: Tuple[Tuple[str, float], ...] = (
     ("Stamp duty", 16.0),
     ("Contract registration fee", 25.0),
     ("Certificate charge", 20.0),
+    ("Export bill commission", 24.0),
+    ("AIT", 16.0),
+    ("Central fund for RMG", 22.0),
+    ("Postage charge", 18.0),
 )
 
 _MASTER_COLUMN_DEFS: List[Tuple[str, float]] = [
@@ -141,6 +165,7 @@ _MASTER_COLUMN_DEFS: List[Tuple[str, float]] = [
     ("Value Decrease (USD)", 22.0),
     ("New Shipment Date", 19.0),
     ("New Expiry Date", 19.0),
+    ("Currency", 12.0),
     *STANDARD_CHARGE_COLUMNS,
     ("Total Debited", 18.0),
     ("Total Debited (USD Equivalent)", 29.0),

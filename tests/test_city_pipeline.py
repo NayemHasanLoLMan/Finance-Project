@@ -410,6 +410,66 @@ Total Debited:1103483349001 BDT 1,500.00
         self.assertEqual(shgt_analysis["status"], "verified")
         self.assertEqual(shgt_analysis["validation_result"], "PASS")
 
+    def test_usd_epz_lc_issuance_and_shipping_guarantee_extraction(self) -> None:
+        usd_lc_issue = """
+City Bank PLC.
+Trade Services Division.
+TRANSACTION ADVICE – IPLC ISSUANCE
+EPIC GARMENTS MANUFACTURING 14-12-2026
+CO. LTD. FAC-(UNIT-1,3,4,5,6)
+PLOT-11-22, 26-34, ADAMJEE EPZ,
+BENEFICIARY : ARTHANARI LOOM CENTRE
+LC Number 4400191826250347 Conversion Rate 1
+LC Value USD 382,570.32 LC Value USD 382570.32
+CHARGE DETAILS
+LC Commission USD 382.57
+SWIFT Charge LC USD 4.01
+LC Application Form USD 0.40
+IMP Charge USD 0.40
+Total Debited:1913483355001 USD 387.38
+"""
+        rec = parse_city_advice(usd_lc_issue)
+        assert rec is not None
+        self.assertEqual(rec["sheet_name"], "LC Issuance")
+        self.assertEqual(rec["unit_name"], "EPIC GARMENTS MANUFACTURING CO. LTD. FAC-(UNIT-1,3,4,5,6)")
+        self.assertEqual(rec["bank_deduction_date"], "2026-12-14")
+        self.assertEqual(rec["lc_issue_date"], "2026-12-14")
+        self.assertEqual(rec["currency"], "USD")
+        self.assertEqual(rec["total_debited"]["account"], "1913483355001")
+        self.assertEqual(rec["total_debited"]["amount"], 387.38)
+        std = rec["details"]["standardized_charges"]
+        self.assertEqual(std["LC opening commission"], 382.57)
+        self.assertEqual(std["SWIFT Charge"], 4.01)
+        self.assertEqual(std["Stationery charge"], 0.40)
+        self.assertEqual(std["IMP charge"], 0.40)
+        self.assertEqual(std["Stamp duty"], 0.0)
+        self.assertEqual(analyze_city_record(rec)["validation_result"], "PASS")
+
+        usd_sg = """
+City Bank PLC.
+Trade Services Division.
+TRANSACTION ADVICE – SHIPPING GUARANTEE ISSUANCE
+EPIC GARMENTS MANUFACTURING CO. LTD 20-12-2026
+BENEFICIARY : CHANGZHOU WUJIN DAYUAN YARN DYED
+LC Number 4400191826250278 SG Number 191826250278SG01
+LC Issue Date 2026-12-20 SG Issue Date 2026-12-20
+LC Value USD 52,767.42 SG Value USD 8,460.00
+CHARGE DETAILS
+SHGT Charge USD 4.00
+Total Debited:1913483355003 USD 4.00
+"""
+        sg = parse_city_advice(usd_sg)
+        assert sg is not None
+        self.assertEqual(sg["sheet_name"], "Shipping Guarantee")
+        self.assertEqual(sg["currency"], "USD")
+        self.assertEqual(sg["conversion_rate"], 1.0)
+        self.assertEqual(sg["bill_value_usd"], 8460.0)
+        self.assertEqual(sg["details"]["sg_number"], "191826250278SG01")
+        self.assertEqual(sg["total_debited"]["account"], "1913483355003")
+        self.assertEqual(sg["total_debited"]["amount"], 4.0)
+        self.assertEqual(sg["details"]["standardized_charges"]["Shipping guarantee charge"], 4.0)
+        self.assertEqual(analyze_city_record(sg)["validation_result"], "PASS")
+
     def test_in_place_legacy_charge_header_migration(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             target = Path(tmpdir) / "LegacyHeaders.xlsx"
@@ -441,6 +501,102 @@ Total Debited:1103483349001 BDT 1,500.00
             self.assertEqual(headers, CITY_SHEET_HEADERS[MASTER_SHEET_NAME])
             self.assertEqual(wb[MASTER_SHEET_NAME]["F2"].value, "OLD-LC-1")
             wb.close()
+
+    def test_export_proceeds_realization_bdt_usd_and_bank_restriction(self) -> None:
+        bdt_text = """
+Export Proceeds Realization Advice
+Date : 2026-11-19
+COSMOPOLITAN INDUSTRIES PVT. LTD
+KHEJUR BAGAN, BARA ASHULIA,
+SAVAR, DHAKA-1341, BANGLADESH.
+Customer ID: CB3483358
+Bill No. 186FDBCL2602534 Buyer EPIC GARMENTS
+MANUFACTURING
+Bill Date 2026-10-25 NOSTRO Name COSMOPOLITAN INDUSTRIES
+PVT. LTD
+USD 16,793.54
+Bill Amount NOSTRO Value Date 2026-11-19
+Settlement Amount USD 16,793.54 Realization Amount USD 16,763.54
+LC/ Contract No. 4400191826270283 Foreign Bank Charges & USD 30.00
+Deductions
+Advice No. 186ELC2605961 Realization Date 2026-11-19
+Group Reference GR2630480
+Our Charges and Deductions
+Item CCY & Amount Exchange Settled Amount
+Rate
+AIT (0.83% of Proceed) USD 139.14 123.6 BDT 17,197.70
+Central Fund for RMG (0.03% of Proceed)
+USD 5.03 123.6 BDT 621.71
+Postage Charge (Local)
+BDT 100.00 1 BDT 100.00
+Commission on Export Bills BDT 500.00 1 BDT 500.00
+Total
+BDT 18,419.41
+Charges have been deducted from your operative account no. 1103483358001
+"""
+        rec_bdt = parse_city_advice(bdt_text)
+        self.assertIsNotNone(rec_bdt)
+        assert rec_bdt is not None
+        self.assertEqual(rec_bdt["sheet_name"], "Export Proceeds Realization")
+        self.assertEqual(rec_bdt["unit_name"], "COSMOPOLITAN INDUSTRIES PVT. LTD")
+        self.assertEqual(rec_bdt["vendor_name"], "EPIC GARMENTS MANUFACTURING")
+        self.assertEqual(rec_bdt["lc_number"], "4400191826270283")
+        self.assertEqual(rec_bdt["bill_value_usd"], 16793.54)
+        self.assertEqual(rec_bdt["conversion_rate"], 123.6)
+        self.assertEqual(rec_bdt["currency"], "BDT")
+        self.assertEqual(rec_bdt["total_debited"]["account"], "1103483358001")
+        self.assertEqual(rec_bdt["total_debited"]["amount"], 18419.41)
+        std = rec_bdt["details"]["standardized_charges"]
+        self.assertEqual(std["AIT"], 17197.70)
+        self.assertEqual(std["Central fund for RMG"], 621.71)
+        self.assertEqual(std["Postage charge"], 100.00)
+        self.assertEqual(std["Export bill commission"], 500.00)
+        self.assertEqual(analyze_city_record(rec_bdt)["validation_result"], "PASS")
+
+        usd_text = """
+Export Proceeds Realization Advice
+Date : 2026-11-02
+EPIC GARMENTS MANUFACTURING
+CO. LTD. FAC-(UNIT-1,3,4,5,6)
+PLOT-11-22, 26-34, ADAMJEE EPZ,
+Customer ID: CB3483355
+Bill No. 999FDBCN2601517 Buyer EPIC DESIGNERS LTD (HONG
+KONG)
+Bill Date 2026-11-02 NOSTRO Name BWFB-MASHREQ BANK - USD
+Bill Amount USD 112,328.00 NOSTRO Value Date
+2026-11-02
+USD 112,328.00 USD 112,287.03
+Settlement Amount Realization Amount
+LC/ Contract No. EGU2/CITY/HK/042/26 Foreign Bank Charges & USD 40.97
+Deductions
+Advice No. 999CON2600311 Realization Date 2026-11-02
+Group Reference GR2629535
+Our Charges and Deductions
+Item CCY & Amount Exchange Settled Amount
+Rate
+Commission on Export Bills
+USD 4.05 1 USD 4.05
+AIT (0.83% of Proceed) USD 931.98 1 USD 931.98
+Total
+USD 936.03
+Charges have been deducted from your operative account no. 1913483355002
+"""
+        rec_usd = parse_city_advice(usd_text)
+        self.assertIsNotNone(rec_usd)
+        assert rec_usd is not None
+        self.assertEqual(rec_usd["sheet_name"], "Export Proceeds Realization")
+        self.assertEqual(rec_usd["unit_name"], "EPIC GARMENTS MANUFACTURING CO. LTD. FAC-(UNIT-1,3,4,5,6)")
+        self.assertEqual(rec_usd["vendor_name"], "EPIC DESIGNERS LTD (HONG KONG)")
+        self.assertEqual(rec_usd["lc_number"], "EGU2/CITY/HK/042/26")
+        self.assertEqual(rec_usd["bill_value_usd"], 112328.00)
+        self.assertEqual(rec_usd["conversion_rate"], 1.0)
+        self.assertEqual(rec_usd["currency"], "USD")
+        self.assertEqual(rec_usd["total_debited"]["amount"], 936.03)
+        self.assertEqual(analyze_city_record(rec_usd)["validation_result"], "PASS")
+
+        # Non-City Bank Export Proceeds Realization Advice must be ignored
+        non_city = bdt_text.replace("CB3483358", "EB9999999")
+        self.assertIsNone(parse_city_advice(non_city))
 
 
 if __name__ == "__main__":

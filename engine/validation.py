@@ -96,6 +96,7 @@ def analyze_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
     else:
         charge_pairs = extract_sheet_charge_components(record)
         total_data = record.get("total_debited") or {}
+        charge_currency = str(_first_value(record.get("currency"), total_data.get("currency"), "BDT")).upper()
         total = _first_value(record.get("total_debited_bdt"), total_data.get("amount"))
         total_fields = ["Total Debited", "Total Debited (USD Equivalent)"]
 
@@ -131,7 +132,7 @@ def analyze_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
                         "category": "total_debited",
                         "message": (
                             f"Unmapped charges detected{extra_note}: all listed charges sum to "
-                            f"BDT {raw_sum:,.2f} vs template columns BDT {mapped_sum:,.2f}."
+                            f"{charge_currency} {raw_sum:,.2f} vs template columns {charge_currency} {mapped_sum:,.2f}."
                         ),
                         "fields": total_fields,
                     })
@@ -173,9 +174,9 @@ def analyze_city_record(record: Dict[str, Any]) -> Dict[str, Any]:
                     issue_details.append({
                         "category": "total_debited",
                         "message": (
-                            f"Total Debited: calculated BDT {calculated_total:,.2f}; "
-                            f"bank total BDT {bank_total:,.2f}; "
-                            f"difference {difference:+,.2f} BDT (FAIL)."
+                            f"Total Debited: calculated {charge_currency} {calculated_total:,.2f}; "
+                            f"bank total {charge_currency} {bank_total:,.2f}; "
+                            f"difference {difference:+,.2f} {charge_currency} (FAIL)."
                         ),
                         "fields": total_fields,
                     })

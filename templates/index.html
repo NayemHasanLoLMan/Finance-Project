@@ -245,6 +245,7 @@
                             <button type="button" class="filter-pill" data-type="IWLC Issuance">IWLC Issuance</button>
                             <button type="button" class="filter-pill" data-type="IWLC Amendment">IWLC Amendment</button>
                             <button type="button" class="filter-pill" data-type="Shipping Guarantee">Shipping Guarantee</button>
+                            <button type="button" class="filter-pill" data-type="Export Proceeds Realization">Export Proceeds Realization</button>
                         </div>
                     </div>
                     <div class="filter-group" role="group" aria-label="Filter by validation result">
@@ -281,12 +282,13 @@
                     <table class="data-table ep-dtable" id="records-table">
                         <colgroup>
                             <col style="width: 12%">
-                            <col style="width: 10%">
+                            <col style="width: 9%">
                             <col style="width: 11%">
-                            <col style="width: 14%">
-                            <col style="width: 16%">
-                            <col style="width: 11%">
-                            <col style="width: 8%">
+                            <col style="width: 13%">
+                            <col style="width: 15%">
+                            <col style="width: 6%">
+                            <col style="width: 9%">
+                            <col style="width: 7%">
                             <col style="width: 11%">
                             <col style="width: 7%">
                         </colgroup>
@@ -297,7 +299,8 @@
                                 <th><button type="button" class="sort-btn" data-sort="reference">Reference <span class="sort-ind" aria-hidden="true"></span></button></th>
                                 <th><button type="button" class="sort-btn" data-sort="unit_name">Unit <span class="sort-ind" aria-hidden="true"></span></button></th>
                                 <th><button type="button" class="sort-btn" data-sort="vendor_name">Beneficiary <span class="sort-ind" aria-hidden="true"></span></button></th>
-                                <th class="text-right"><button type="button" class="sort-btn sort-btn--right" data-sort="total_bdt">Total (BDT) <span class="sort-ind" aria-hidden="true"></span></button></th>
+                                <th class="text-center"><button type="button" class="sort-btn sort-btn--center" data-sort="currency">Currency <span class="sort-ind" aria-hidden="true"></span></button></th>
+                                <th class="text-right"><button type="button" class="sort-btn sort-btn--right" data-sort="total_bdt">Total <span class="sort-ind" aria-hidden="true"></span></button></th>
                                 <th class="text-center"><button type="button" class="sort-btn sort-btn--center" data-sort="data_check">Check <span class="sort-ind" aria-hidden="true"></span></button></th>
                                 <th>Issue Found</th>
                                 <th class="text-right">Details</th>
@@ -305,7 +308,7 @@
                         </thead>
                         <tbody id="records-tbody">
                             <tr>
-                                <td colspan="9" class="text-center py-4 text-muted">Loading advice records...</td>
+                                <td colspan="10" class="text-center py-4 text-muted">Loading advice records...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -375,6 +378,6 @@
         </section>
     </main>
 
-    <script src="/static/js/app.js?v=10"></script>
+    <script src="/static/js/app.js?v=13"></script>
 </body>
 </html>

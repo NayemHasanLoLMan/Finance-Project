@@ -216,6 +216,72 @@ def _migrate_legacy_header_names(
     return True
 
 
+def _migrate_missing_charge_columns(
+    sheet: openpyxl.worksheet.worksheet.Worksheet,
+    sheet_name: str,
+) -> bool:
+    """Insert newly added standard charge columns before Total Debited on existing workbooks."""
+    headers = [
+        cell.value
+        for cell in sheet[1]
+        if cell.value is not None and str(cell.value).strip()
+    ]
+    for target_headers in (CITY_SHEET_HEADERS[sheet_name], CITY_LEGACY_SHEET_HEADERS[sheet_name]):
+        if headers == target_headers:
+            return False
+        if "Total Debited" not in headers:
+            continue
+        missing = [h for h in target_headers if h not in headers]
+        if not missing or not all(h in STANDARD_CHARGE_NAMES for h in missing):
+            continue
+        if [h for h in target_headers if h not in missing] != headers:
+            continue
+
+        insert_at = headers.index("Total Debited") + 1
+        sheet.insert_cols(insert_at, amount=len(missing))
+
+        width_by_header = {h: w for _, h, w in CITY_SHEET_COLUMNS[sheet_name]}
+        for idx, header in enumerate(target_headers, 1):
+            cell = sheet.cell(1, idx)
+            if cell.value != header:
+                cell.value = header
+                cell.font = FONT_HEADER
+                cell.fill = FILL_HEADER
+                cell.alignment = ALIGN_HEADER
+                cell.border = BORDER_THIN
+            sheet.column_dimensions[get_column_letter(idx)].width = width_by_header[header]
+        sheet.row_dimensions[1].height = 28.0
+
+        columns = {header: idx for idx, header in enumerate(target_headers, 1)}
+        total_col = columns["Total Debited"]
+        for row_index in range(2, last_data_row(sheet) + 1):
+            row_fill = sheet.cell(row_index, 1).fill
+            copy_fill = (
+                PatternFill(
+                    start_color=row_fill.start_color.rgb,
+                    end_color=row_fill.end_color.rgb,
+                    fill_type=row_fill.fill_type,
+                )
+                if row_fill and row_fill.fill_type == "solid"
+                else None
+            )
+            for offset, charge_header in enumerate(missing):
+                new_cell = sheet.cell(row_index, insert_at + offset)
+                _write_cell(new_cell, charge_header, 0.0)
+                if copy_fill is not None:
+                    new_cell.fill = copy_fill
+            tot_cell = sheet.cell(row_index, total_col)
+            if isinstance(tot_cell.value, str) and tot_cell.value.startswith("="):
+                tot_cell.value = total_debited_formula(sheet_name, columns, row_index)
+            for usd_header in CITY_USD_EQUIVALENT_COLUMNS[sheet_name]:
+                if usd_header in columns:
+                    usd_cell = sheet.cell(row_index, columns[usd_header])
+                    if isinstance(usd_cell.value, str) and usd_cell.value.startswith("="):
+                        usd_cell.value = _usd_formula(sheet_name, usd_header, columns, row_index)
+        return True
+    return False
+
+
 def _migrate_usd_equivalent_columns(
     sheet: openpyxl.worksheet.worksheet.Worksheet,
     sheet_name: str,
@@ -306,6 +372,9 @@ def record_to_sheet_row(
     charge_components = extract_sheet_charge_components(record)
     charge_columns = {name: amount for name, amount in charge_components}
 
+    total = record.get("total_debited") or {}
+    charge_currency = _first_value(record.get("currency"), total.get("currency"), "BDT")
+
     row: Dict[str, Any] = {
         "Advice Type": advice_type,
         "Bank Name": _first_value(record.get("bank_name"), bank.get("name"), "CITY BANK PLC."),
@@ -323,10 +392,10 @@ def record_to_sheet_row(
         "Value Decrease (USD)": decreases.get("USD"),
         "New Shipment Date": details.get("new_shipment_date"),
         "New Expiry Date": details.get("new_expiry_date"),
+        "Currency": charge_currency,
         **charge_columns,
     }
 
-    total = record.get("total_debited") or {}
     total_amount = _first_value(record.get("total_debited_bdt"), total.get("amount"))
     if total_amount is None:
         total_amount = round(sum(amount for _, amount in charge_components), 2)
@@ -411,6 +480,8 @@ def sync_records_to_excel(
             dirty = True
         else:
             if _migrate_legacy_header_names(wb[sheet_name], sheet_name):
+                dirty = True
+            if _migrate_missing_charge_columns(wb[sheet_name], sheet_name):
                 dirty = True
             if _migrate_usd_equivalent_columns(wb[sheet_name], sheet_name):
                 dirty = True
